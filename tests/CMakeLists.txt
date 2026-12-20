@@ -6,10 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(COMPONENT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../components/wilo_ble)
 
-add_executable(test_protocol test_protocol.cpp ${COMPONENT_DIR}/wilo_protocol.cpp)
-target_include_directories(test_protocol PRIVATE ${COMPONENT_DIR})
-target_compile_options(test_protocol PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer)
-target_link_options(test_protocol PRIVATE -fsanitize=address,undefined)
-
 enable_testing()
-add_test(NAME protocol COMMAND test_protocol)
+
+function(wilo_test name)
+  add_executable(${name} ${name}.cpp ${ARGN})
+  target_include_directories(${name} PRIVATE ${COMPONENT_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+  target_compile_options(${name} PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer)
+  target_link_options(${name} PRIVATE -fsanitize=address,undefined)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+wilo_test(test_protocol ${COMPONENT_DIR}/wilo_protocol.cpp)
+wilo_test(test_session ${COMPONENT_DIR}/wilo_session.cpp ${COMPONENT_DIR}/wilo_protocol.cpp)
