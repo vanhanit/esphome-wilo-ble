@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cmake -S tests -B build && cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  esphome-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install esphome
+      - name: Validate example
+        run: |
+          cd examples
+          sed 's#source: github://vanhanit/esphome-wilo-ble@main#source: {type: local, path: ../components}#' wilo-pump.yaml > ci.yaml
+          printf 'wifi_ssid: x\nwifi_password: xxxxxxxx\nwilo_mac: "AA:BB:CC:DD:EE:FF"\n' > secrets.yaml
+          esphome config ci.yaml > /dev/null
