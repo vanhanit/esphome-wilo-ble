@@ -1,0 +1,122 @@
+# Reads a Wilo Stratos PICO plus through the Wilo-Smart Connect module BT.
+# Read-only: nothing is written to the pump.
+esphome:
+  name: wilo-pump
+  friendly_name: Wilo pump
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://vanhanit/esphome-wilo-ble@main
+    components: [wilo_ble]
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+
+ble_client:
+  - mac_address: !secret wilo_mac   # shown in the Wilo-Assistant app or a BLE scan
+    id: wilo_client
+
+wilo_ble:
+  id: wilo
+  ble_client_id: wilo_client
+  update_interval: 30s
+
+sensor:
+  - platform: wilo_ble
+    parameter: 0x08fd
+    name: Speed
+    unit_of_measurement: rpm
+    state_class: measurement
+    accuracy_decimals: 0
+  - platform: wilo_ble
+    parameter: 0x08fe
+    name: Flow
+    value_mask: 0xFFFF   # upper bits look like flags
+    unit_of_measurement: m³/h
+    state_class: measurement
+    accuracy_decimals: 3
+    filters:
+      - multiply: 0.001
+  - platform: wilo_ble
+    parameter: 0x03a2
+    name: Head
+    unit_of_measurement: m
+    state_class: measurement
+    accuracy_decimals: 2
+    filters:
+      - multiply: 0.0001
+  - platform: wilo_ble
+    parameter: 0x09ee
+    name: Power
+    device_class: power
+    unit_of_measurement: W
+    state_class: measurement
+    accuracy_decimals: 1
+    filters:
+      - multiply: 0.5
+  - platform: wilo_ble
+    parameter: 0x09dc
+    name: Operating time
+    device_class: duration
+    unit_of_measurement: h
+    state_class: total_increasing
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    filters:
+      - multiply: 0.000277778
+
+text_sensor:
+  - platform: wilo_ble
+    type: status
+    name: Connection status
+  - platform: wilo_ble
+    parameter: 0x0f02
+    name: Pump name
+    entity_category: diagnostic
+
+# Type the 4-digit PIN that the pump display shows, then press Send PIN.
+number:
+  - platform: template
+    id: wilo_pin
+    name: PIN
+    icon: mdi:form-textbox-password
+    mode: box
+    min_value: 0
+    max_value: 9999
+    step: 1
+    optimistic: true
+    entity_category: config
+
+button:
+  - platform: template
+    name: Send PIN
+    icon: mdi:send
+    on_press:
+      - wilo_ble.send_pin:
+          id: wilo
+          pin: !lambda return (uint32_t) id(wilo_pin).state;
+  - platform: template
+    name: Connect
+    icon: mdi:bluetooth-connect
+    on_press:
+      - wilo_ble.connect: wilo
+  - platform: template
+    name: Disconnect
+    icon: mdi:bluetooth-off
+    on_press:
+      - wilo_ble.disconnect: wilo
