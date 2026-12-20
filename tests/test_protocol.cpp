@@ -2,66 +2,15 @@
 // Byte sequences marked "forum" are taken from captures published in
 // mikrocontroller.net topic 564002 (see docs/PROTOCOL.md).
 
+#include "test_util.h"
 #include "wilo_protocol.h"
 
-#include <cctype>
 #include <cmath>
-#include <cstdio>
-#include <functional>
-#include <string>
-#include <vector>
 
 using namespace esphome::wilo_ble::protocol;
-using Bytes = std::vector<uint8_t>;
+using namespace wilo_test;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                       \
-  do {                                                                    \
-    g_checks++;                                                           \
-    if (!(cond)) {                                                        \
-      g_failures++;                                                       \
-      std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);       \
-    }                                                                     \
-  } while (0)
-
-#define CHECK_BYTES(actual, expected)                                                                      \
-  do {                                                                                                     \
-    g_checks++;                                                                                            \
-    if ((actual) != (expected)) {                                                                          \
-      g_failures++;                                                                                        \
-      std::printf("  FAIL %s:%d\n    got:      %s\n    expected: %s\n", __FILE__, __LINE__,              \
-                  to_hex(actual).c_str(), to_hex(expected).c_str());                                      \
-    }                                                                                                      \
-  } while (0)
-
-Bytes hex(const std::string &s) {
-  Bytes out;
-  std::string digits;
-  for (char c : s)
-    if (std::isxdigit(static_cast<unsigned char>(c)))
-      digits.push_back(c);
-  for (size_t k = 0; k + 1 < digits.size(); k += 2)
-    out.push_back(static_cast<uint8_t>(std::stoi(digits.substr(k, 2), nullptr, 16)));
-  return out;
-}
-
-Bytes ascii(const std::string &s) { return Bytes(s.begin(), s.end()); }
-
-Bytes concat(std::initializer_list<Bytes> parts) {
-  Bytes out;
-  for (const auto &p : parts)
-    out.insert(out.end(), p.begin(), p.end());
-  return out;
-}
-
-struct TestCase {
-  const char *name;
-  std::function<void()> fn;
-};
 
 // ---------------------------------------------------------------- framing
 
@@ -314,11 +263,5 @@ int main() {
       {"parse_rejects_other_messages", test_parse_rejects_other_messages},
       {"to_hex", test_to_hex},
   };
-  for (const auto &t : tests) {
-    int before = g_failures;
-    t.fn();
-    std::printf("%s %s\n", g_failures == before ? "ok  " : "FAIL", t.name);
-  }
-  std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
-  return g_failures == 0 ? 0 : 1;
+  return run_tests(tests);
 }
