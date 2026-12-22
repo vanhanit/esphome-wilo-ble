@@ -118,7 +118,7 @@ void WiloBle::loop() {
 
 void WiloBle::save_batch_limits_() {
   const uint8_t good = this->session_.batch_good();
-  // Single reads are not kept: lost answers can cause them too, so the next boot tries again.
+  // Single reads are not kept, so the next boot tries again.
   if (good < 2)
     return;
   // While the search runs, the smallest failed size is not known for sure: keep it open.

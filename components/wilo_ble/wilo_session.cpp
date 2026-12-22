@@ -35,11 +35,16 @@ void Session::set_state_(SessionState state) {
 void Session::fail_(FailureKind kind, const std::string &reason) {
   this->failure_kind_ = kind;
   this->failure_reason_ = reason;
-  this->queue_.clear();
-  this->in_flight_ = false;
+  this->clear_requests_();
   this->set_state_(SessionState::FAILED);
   if (this->on_failure)
     this->on_failure(reason);
+}
+
+void Session::clear_requests_() {
+  this->queue_.clear();
+  this->suspect_.pids.clear();
+  this->in_flight_ = false;
 }
 
 bool Session::transmit_(const std::vector<uint8_t> &frame) {
@@ -50,8 +55,7 @@ bool Session::transmit_(const std::vector<uint8_t> &frame) {
 
 void Session::on_connected(uint32_t now) {
   this->assembler_.reset();
-  this->queue_.clear();
-  this->in_flight_ = false;
+  this->clear_requests_();
   this->consecutive_timeouts_ = 0;
   this->failure_reason_.clear();
   this->failure_kind_ = FailureKind::NONE;
@@ -70,8 +74,7 @@ void Session::on_connected(uint32_t now) {
 
 void Session::on_disconnected() {
   this->assembler_.reset();
-  this->queue_.clear();
-  this->in_flight_ = false;
+  this->clear_requests_();
   this->set_state_(SessionState::DISCONNECTED);
 }
 
@@ -142,6 +145,8 @@ void Session::handle_frame_(const Frame &frame, uint32_t now) {
       this->in_flight_ = false;
       this->consecutive_timeouts_ = 0;
       const Request done = this->in_flight_request_;
+      if (done.probe)
+        this->resolve_suspect_();
       if (done.write) {
         if (response.is_success()) {
           // Read it back, so entities show what the pump now has.
@@ -189,7 +194,8 @@ bool Session::is_queued_read_(Key key) const {
       return r.key == key;
     return !key_has_index(key) && std::find(r.pids.begin(), r.pids.end(), key_pid(key)) != r.pids.end();
   };
-  return (this->in_flight_ && has(this->in_flight_request_)) || std::any_of(this->queue_.begin(), this->queue_.end(), has);
+  return (this->in_flight_ && has(this->in_flight_request_)) ||
+         (!this->suspect_.pids.empty() && has(this->suspect_)) || std::any_of(this->queue_.begin(), this->queue_.end(), has);
 }
 
 void Session::request(Key key) {
@@ -346,6 +352,18 @@ void Session::retry_multi_read_(const Request &done, bool refused) {
   this->queue_after_writes_(std::move(retried));
 }
 
+void Session::resolve_suspect_() {
+  if (this->suspect_.pids.empty())
+    return;
+  Request suspect = std::move(this->suspect_);
+  this->suspect_.pids.clear();
+  if (++suspect.lost < 2) {
+    this->queue_after_writes_({std::move(suspect)});
+  } else {
+    this->retry_multi_read_(suspect, false);
+  }
+}
+
 bool Session::write(Key key, uint32_t value, bool read_back) {
   if (this->state_ != SessionState::READY)
     return false;
@@ -420,13 +438,6 @@ void Session::tick(uint32_t now) {
     case SessionState::READY:
       if (this->in_flight_ && expired_(now, this->deadline_)) {
         this->in_flight_ = false;
-        if (!this->in_flight_request_.pids.empty()) {
-          // The module may not answer a request that is too long for it. Smaller batches, down
-          // to single reads, find out; single reads then also tell whether the link is gone.
-          this->retry_multi_read_(this->in_flight_request_, false);
-          this->send_next_request_(now);
-          break;
-        }
         this->consecutive_timeouts_++;
         // A write is not repeated: the pump may have applied it and only the answer got lost.
         if (this->in_flight_request_.write && this->on_write_failed)
@@ -435,6 +446,12 @@ void Session::tick(uint32_t now) {
           this->fail_(FailureKind::LINK, "Pump stopped answering");
           break;
         }
+        // Either the request was too long for the module, or an answer got lost, or the link is
+        // gone. A single read tells the last case apart, so silence does not shrink the batches.
+        if (!this->in_flight_request_.pids.empty())
+          this->suspect_ = this->in_flight_request_;
+        if (!this->suspect_.pids.empty() && !this->in_flight_request_.write)
+          this->queue_after_writes_({Request{make_key(this->suspect_.pids[0]), false, 0, false, {}, 0, true}});
       }
       this->send_next_request_(now);
       break;
