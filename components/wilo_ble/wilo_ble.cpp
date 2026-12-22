@@ -102,6 +102,10 @@ void WiloBle::loop() {
   if (this->retry_scheduled_ && static_cast<int32_t>(millis() - this->retry_at_) >= 0)
     this->start_();
   this->session_.tick(millis());
+  // Changing the mode takes two writes; read once, after both.
+  if (this->settings_due_ && !this->session_.write_pending(PID_BASIC_MODE) &&
+      !this->session_.write_pending(PID_INSTALLATION))
+    this->update();
   if (this->session_.batch_size() != this->logged_batch_size_) {
     this->logged_batch_size_ = this->session_.batch_size();
     if (this->logged_batch_size_ == 0) {
@@ -136,7 +140,7 @@ void WiloBle::update() {
     return;
   const uint32_t now = millis();
   const bool snapshot = this->snapshot_due_;
-  const bool settings = snapshot || now - this->settings_read_at_ >= this->settings_interval_ms_;
+  const bool settings = snapshot || this->settings_due_ || now - this->settings_read_at_ >= this->settings_interval_ms_;
   std::vector<protocol::Key> keys;
   std::vector<protocol::Key> not_due;
   for (const auto &entry : this->keys_) {
@@ -148,6 +152,7 @@ void WiloBle::update() {
   if (settings)
     this->settings_read_at_ = now;
   this->snapshot_due_ = false;
+  this->settings_due_ = false;
   // In as few multi-reads as the pump takes, so the values are from (nearly) the same moment.
   this->session_.request_many(keys, not_due);
   this->session_.tick(now);
@@ -451,6 +456,7 @@ void WiloBle::on_state_(SessionState state) {
       this->failed_attempts_ = 0;
       this->refused_keys_.clear();
       this->snapshot_due_ = true;
+      this->settings_due_ = false;
       this->status_clear_warning();
       this->publish_status_(session_state_to_string(state));
       this->update();
@@ -549,6 +555,8 @@ bool WiloBle::write_parameter(protocol::Key key, uint32_t value, bool read_back)
 
 void WiloBle::on_written_(protocol::Key key, uint32_t value) {
   ESP_LOGI(TAG, "%s = %" PRIu32 " confirmed by the pump", key_name(key).c_str(), value);
+  if (key == PID_BASIC_MODE || key == PID_INSTALLATION)
+    this->settings_due_ = true;
 }
 
 void WiloBle::on_write_failed_(protocol::Key key, uint8_t code) {

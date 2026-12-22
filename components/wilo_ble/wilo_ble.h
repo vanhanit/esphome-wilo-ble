@@ -30,6 +30,10 @@ namespace esphome::wilo_ble {
 
 namespace espbt = esphome::esp32_ble_tracker;
 
+/// The control mode is this pair; other settings, such as the setpoint, belong to a mode.
+static constexpr uint16_t PID_BASIC_MODE = 0x0001;
+static constexpr uint16_t PID_INSTALLATION = 0x0BC6;
+
 /// How often a parameter is read. All of them are read once right after connecting.
 enum class Poll : uint8_t {
   /// Measurements and states: every update_interval.
@@ -205,6 +209,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   uint32_t settings_read_at_{0};
   /// Read every parameter at the next update: set on connecting.
   bool snapshot_due_{false};
+  /// Read the settings again without waiting for the interval: set after a control mode change.
+  bool settings_due_{false};
   size_t logged_batch_size_{protocol::MAX_MULTI_READ};
   uint8_t published_batch_good_{0};
   std::vector<protocol::Key> refused_keys_;
