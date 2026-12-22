@@ -184,20 +184,25 @@ class WiloSetpointNumber : public number::Number, public Parented<WiloBle> {
   }
 
  protected:
-  /// Scale of the active mode; NAN until known. The app falls back to 1 for a missing entry.
+  /// Scale of the active mode; NAN until known, and in modes without one, such as constant speed.
+  /// The app falls back to 1 there, but a value written with that would be far off.
   double scale_() const {
     if (!std::isnan(this->fixed_scale_))
       return this->fixed_scale_;
     if (this->mode_ < 0 || this->scale_map_.type != protocol::ValueType::MAP)
       return NAN;
-    double scale = this->scale_map_.lookup(this->mode_);
-    return std::isnan(scale) ? 1.0 : scale;
+    return this->scale_map_.lookup(this->mode_);
   }
 
   void update_() {
     double scale = this->scale_();
-    if (std::isnan(scale) || this->mode_ < 0)
+    if (this->mode_ < 0)
       return;
+    if (std::isnan(scale)) {
+      if (this->has_state())
+        this->publish_state(NAN);
+      return;
+    }
     double low = this->min_map_.lookup(this->mode_);
     double high = this->max_map_.lookup(this->mode_);
     if (!std::isnan(low))
@@ -211,12 +216,12 @@ class WiloSetpointNumber : public number::Number, public Parented<WiloBle> {
   void control(float value) override {
     double scale = this->scale_();
     if (std::isnan(scale) || scale <= 0) {
-      ESP_LOGW("wilo_ble", "Setpoint not written: the pump's setpoint scale is not known yet");
+      ESP_LOGW("wilo_ble", "Setpoint not written: the pump gave no setpoint scale for the active control mode");
       this->publish_state(this->state);
       return;
     }
     value = std::clamp(value, this->traits.get_min_value(), this->traits.get_max_value());
-    uint32_t raw = static_cast<uint32_t>(std::lround(std::max(0.0, value / scale * SETPOINT_FULL)));
+    uint32_t raw = static_cast<uint32_t>(std::lround(std::clamp(value / scale * SETPOINT_FULL, 0.0, SETPOINT_FULL)));
     if (!this->parent_->write_parameter(PID_SETPOINT, raw))
       this->publish_state(this->state);
   }

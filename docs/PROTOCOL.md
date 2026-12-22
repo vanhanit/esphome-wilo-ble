@@ -440,7 +440,7 @@ The component sends writes byte for byte like this. It reads the value back afte
 | Speed step (constant speed) | `0079` with index 27 | one of the speeds in `06e7` | static analysis |
 | Any number, switch or button | given in the configuration, with an optional index | plain integer | — |
 
-The setpoint follows the app: its scale and limits are the entries for the active basic control mode (`0001`) in the maps `06f7`, `06f5` and `06f6`. The component also reads the status of air venting (`060f`) and of the manual restart (`05d3`) and the remaining time (`060a`).
+The setpoint follows the app: its scale and limits are the entries for the active basic control mode (`0001`) in the maps `06f7`, `06f5` and `06f6`. In a mode without a scale, such as constant speed, the component shows no setpoint and writes none; the app uses 1 there. The component also reads the status of air venting (`060f`) and of the manual restart (`05d3`) and the remaining time (`060a`).
 
 None of these writes has been tried on a real pump yet. Writes with an index follow the layout in [Requests with an index](#requests-with-an-index), which comes from static analysis only.
 
