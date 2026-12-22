@@ -138,6 +138,8 @@ Not every pump has every parameter. The component logs a refused parameter and s
 The `text_sensor` with `type: status` reports *Disconnected*, *Connecting*,
 *Handshake*, *PIN needed*, *Checking PIN*, *Connected* or *Stopped: reason*.
 
+While there is no connection, sensors, numbers, selects and binary sensors show *unknown*. Switches keep their last state, because Home Assistant has no unknown state for ESPHome switches; use the status to tell.
+
 ### Settings
 
 These entities write to the pump with the same requests as the Wilo-Assistant app and then show the value the pump reads back. **Writing has only been tried against the app and the [simulator](tools/simulator/README.md), not a real pump.**
