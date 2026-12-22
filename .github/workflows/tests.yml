@@ -28,3 +28,17 @@ jobs:
           sed 's#source: github://vanhanit/esphome-wilo-ble@main#source: {type: local, path: ../components}#' wilo-pump.yaml > ci.yaml
           printf 'wifi_ssid: x\nwifi_password: xxxxxxxx\nwilo_mac: "AA:BB:CC:DD:EE:FF"\n' > secrets.yaml
           esphome config ci.yaml > /dev/null
+
+  simulator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/simulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Test
+        run: PYTHONPATH=. python -m unittest discover -s tests
