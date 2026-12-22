@@ -218,6 +218,34 @@ void test_silence_does_not_shrink_the_batch() {
   CHECK(h.values.back().first == 0x0A16 && h.session.queued() == 0);
 }
 
+void test_requests_wait_for_module_credits() {
+  Harness h;
+  h.authenticate();
+  size_t before = h.sent.size();
+  h.session.on_module_credits(0, h.now);
+  h.advance(60000);  // nothing to send: no reason to give up
+  CHECK(h.session.state() == SessionState::READY);
+  h.session.request(0x08FD);
+  h.advance(10);
+  CHECK(h.sent.size() == before);
+  h.session.on_module_credits(24, h.now);
+  CHECK(h.sent.size() == before + 1);
+  h.receive(Harness::response(1, 0x08FD, hex("01")));
+  // It never recovers: the session ends instead of standing still.
+  h.session.on_module_credits(0, h.now);
+  h.session.request(0x08FD);
+  h.advance(1);
+  h.advance(h.session.config().request_timeout_ms * h.session.config().max_request_timeouts);
+  CHECK(h.failures.size() == 1 && h.failures[0] == "Module takes no requests");
+  // The next connection does not start blocked.
+  h.session.on_disconnected();
+  h.authenticate();
+  before = h.sent.size();
+  h.session.request(0x08FD);
+  h.advance(1);
+  CHECK(h.sent.size() == before + 1);
+}
+
 // Answers every multi-read with up to `limit` IDs and ignores longer ones, like a module with a
 // small buffer would. Returns the sizes that were sent.
 std::vector<size_t> run_against_limit(Harness &h, size_t limit, int polls) {
@@ -701,6 +729,7 @@ int main() {
       {"multi_read_splits_long_lists", test_multi_read_splits_long_lists},
       {"refused_multi_read_falls_back_to_single_reads", test_refused_multi_read_falls_back_to_single_reads},
       {"unanswered_multi_read_halves_the_batch", test_unanswered_multi_read_halves_the_batch},
+      {"requests_wait_for_module_credits", test_requests_wait_for_module_credits},
       {"silence_does_not_shrink_the_batch", test_silence_does_not_shrink_the_batch},
       {"write_stays_ahead_of_retried_reads", test_write_stays_ahead_of_retried_reads},
       {"short_poll_is_filled_up_while_searching", test_short_poll_is_filled_up_while_searching},

@@ -45,6 +45,7 @@ void Session::clear_requests_() {
   this->queue_.clear();
   this->suspect_.pids.clear();
   this->in_flight_ = false;
+  this->holding_ = false;
 }
 
 bool Session::transmit_(const std::vector<uint8_t> &frame) {
@@ -73,6 +74,7 @@ void Session::on_connected(uint32_t now) {
 }
 
 void Session::on_disconnected() {
+  this->module_busy_ = false;
   this->assembler_.reset();
   this->clear_requests_();
   this->set_state_(SessionState::DISCONNECTED);
@@ -85,6 +87,14 @@ void Session::on_data(const uint8_t *data, size_t len, uint32_t now) {
     if (this->on_trace)
       this->on_trace(false, frame.channel, frame.payload);
     this->handle_frame_(frame, now);
+  }
+}
+
+void Session::on_module_credits(uint8_t credits, uint32_t now) {
+  this->module_busy_ = credits == 0;
+  if (!this->module_busy_) {
+    this->holding_ = false;
+    this->send_next_request_(now);
   }
 }
 
@@ -389,6 +399,13 @@ bool Session::write_pending(Key key) const {
 void Session::send_next_request_(uint32_t now) {
   if (this->state_ != SessionState::READY || this->in_flight_ || this->queue_.empty())
     return;
+  if (this->module_busy_) {
+    if (!this->holding_) {
+      this->holding_ = true;
+      this->deadline_ = now + this->config_.request_timeout_ms * this->config_.max_request_timeouts;
+    }
+    return;
+  }
   // A multi-read queued before the batch size went down is split up again first.
   while (!this->queue_.empty() && !this->queue_.front().pids.empty() &&
          this->queue_.front().pids.size() > this->batch_size_) {
@@ -436,6 +453,10 @@ void Session::tick(uint32_t now) {
         this->fail_(FailureKind::PIN, "PIN not accepted");
       break;
     case SessionState::READY:
+      if (this->holding_ && expired_(now, this->deadline_)) {
+        this->fail_(FailureKind::LINK, "Module takes no requests");
+        break;
+      }
       if (this->in_flight_ && expired_(now, this->deadline_)) {
         this->in_flight_ = false;
         this->consecutive_timeouts_++;

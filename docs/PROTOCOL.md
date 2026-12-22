@@ -78,7 +78,7 @@ The app does this (static analysis):
 4. Send the session handshake on `0002`.
 5. After every notification on any of the four characteristics, write `18` to `0005` again. The component does this for `0003` only, which carries all answers.
 
-Credits also count the other way: the app holds its CoAP requests back while the last value received on `0004` is zero. It replaces the stored value with each notification and does not count down for CoAP requests. It starts sending without having received a value after the PIN was accepted (observed with the simulator, which reports `18` once, before the PIN). The component ignores `0004`. *Not verified:* whether a module ever reports zero.
+Credits also count the other way: the app holds its CoAP requests back while the last value received on `0004` is zero. It replaces the stored value with each notification and does not count down for CoAP requests. It starts sending without having received a value after the PIN was accepted (observed with the simulator, which reports `18` once, before the PIN). The component also waits while the last value is zero, and reconnects if that lasts for three request timeouts. *Not verified:* whether a module ever reports zero.
 
 On Android the app connects directly over LE, requests the MTU and enables notifications. Neither its Dart nor its Java code starts pairing (static analysis: no `createBond` call). If the module needs encryption, Android pairs by itself when an access is refused.
 

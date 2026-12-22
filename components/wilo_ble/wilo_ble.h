@@ -162,6 +162,7 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   uint16_t write_handle_{0};
   uint16_t notify_handle_{0};
   uint16_t credit_handle_{0};
+  uint16_t module_credit_handle_{0};
   esp_gatt_write_type_t write_type_{ESP_GATT_WRITE_TYPE_RSP};
   esp_gatt_auth_req_t auth_req_{ESP_GATT_AUTH_REQ_NONE};
   uint8_t max_connection_attempts_{3};
