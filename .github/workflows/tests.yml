@@ -26,7 +26,9 @@ jobs:
         run: |
           cd examples
           sed 's#source: github://vanhanit/esphome-wilo-ble@main#source: {type: local, path: ../components}#' wilo-pump.yaml > ci.yaml
-          printf 'wifi_ssid: x\nwifi_password: xxxxxxxx\nwilo_mac: "AA:BB:CC:DD:EE:FF"\n' > secrets.yaml
+          printf 'wifi_ssid: x\nwifi_password: xxxxxxxx\nwilo_mac: "AA:BB:CC:DD:EE:FF"\nwilo_pin: "0123"\n' > secrets.yaml
+          esphome config ci.yaml > /dev/null
+          sed -i 's/  # pin: /  pin: /' ci.yaml
           esphome config ci.yaml > /dev/null
 
   simulator:
