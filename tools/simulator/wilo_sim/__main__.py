@@ -12,7 +12,7 @@ from pathlib import Path
 from bumble.transport import open_transport
 
 from .ble import Simulator
-from .module import PinPolicy, Report
+from .module import Faults, PinPolicy, Report
 from .pump import DEFAULT_FILE, Pump
 
 
@@ -20,6 +20,13 @@ def pin_code(text: str) -> int:
     if len(text) != 4 or not (text.isascii() and text.isdigit()):
         raise argparse.ArgumentTypeError("must be four digits")
     return int(text)
+
+
+def positive(text: str) -> int:
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
 
 
 def arguments() -> argparse.Namespace:
@@ -33,6 +40,12 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--log", type=Path, help="also write the log to this file")
     parser.add_argument(
         "--max-multi-read", type=int, metavar="N", help="leave multi-reads with more than N IDs unanswered"
+    )
+    parser.add_argument("--encrypt-data", action="store_true", help="drop data writes until the client has paired")
+    parser.add_argument("--lose-every", type=positive, metavar="N", help="lose every Nth answer to a request")
+    parser.add_argument("--no-session-replies", action="store_true", help="leave the session messages unanswered")
+    parser.add_argument(
+        "--pause-every", type=positive, metavar="N", help="report no credits for 2 s after every Nth answer"
     )
     return parser.parse_args()
 
@@ -68,7 +81,10 @@ async def run(args: argparse.Namespace) -> None:
         transport = await open_transport(args.transport)
     except Exception as err:  # every transport has its own errors
         sys.exit(f"Cannot open Bluetooth adapter {args.transport!r}: {err!r}. See README.md")
-    simulator = Simulator(pump, PinPolicy(args.pin), log, not args.no_credits, args.encrypt, args.max_multi_read)
+    faults = Faults(args.max_multi_read, args.lose_every, args.no_session_replies, args.pause_every)
+    simulator = Simulator(
+        pump, PinPolicy(args.pin), log, not args.no_credits, args.encrypt, faults, encrypt_data=args.encrypt_data
+    )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for number in (signal.SIGINT, signal.SIGTERM):

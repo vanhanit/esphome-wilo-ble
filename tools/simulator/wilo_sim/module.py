@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from collections import Counter, deque
+from dataclasses import dataclass
 from typing import Callable
 
 from . import protocol as p
@@ -13,6 +14,20 @@ PIN_NEEDED, PIN_ACCEPTED, PIN_REJECTED, PIN_BLOCKED = 0x02, 0x04, 0x05, 0x06
 MAX_WRONG_PINS = 5
 CREDITS = 24
 FLOW_CONTROL_OFF = 0xFF
+
+
+@dataclass
+class Faults:
+    """Ways in which a real module might behave worse than the captures. All off by default."""
+
+    #: Leave multi-reads with more IDs than this unanswered.
+    max_multi_read: int | None = None
+    #: Lose every Nth answer to a request.
+    lose_every: int | None = None
+    #: Do not answer the session messages of the handshake.
+    no_session_replies: bool = False
+    #: After every Nth answer to a request, report no credits for a while.
+    pause_every: int | None = None
 
 
 class Report:
@@ -61,10 +76,14 @@ class Session:
         report: Report | None = None,
         use_credits: bool = True,
         max_frame: Callable[[], int] = lambda: 244,
-        max_multi_read: int | None = None,
+        faults: Faults | None = None,
+        pause: Callable[[], None] = lambda: None,
     ) -> None:
         self.pump, self.pin, self._send, self.log = pump, pin, send, log
-        self.max_multi_read = max_multi_read
+        self.faults = faults or Faults()
+        self._pause = pause
+        self.paused = False
+        self._answers = 0
         self.report = report or Report()
         self.use_credits = use_credits
         self.max_frame = max_frame
@@ -124,7 +143,8 @@ class Session:
         if answer is None:
             self._difference(f"unknown session message {payload.hex(' ')}")
             return
-        self._transmit(p.CHANNEL_SESSION, bytes.fromhex(answer))
+        if not self.faults.no_session_replies:
+            self._transmit(p.CHANNEL_SESSION, bytes.fromhex(answer))
 
     def _on_auth(self, payload: bytes) -> None:
         if payload == b"\x01":
@@ -158,6 +178,8 @@ class Session:
 
     def _on_request(self, payload: bytes) -> None:
         request = p.parse_request(payload)
+        if self.paused:
+            self._difference("request while the module reported no credits")
         for difference in request.differences:
             self._difference(f"{request.describe()}: {difference}")
         if not self.authenticated:
@@ -194,9 +216,10 @@ class Session:
             self._difference(f"{request.describe()}: multi-read payload is {body!r}, expected a list of IDs")
             self._answer(request, p.BAD_REQUEST)
             return
-        if self.max_multi_read is not None and len(body) > self.max_multi_read:
+        limit = self.faults.max_multi_read
+        if limit is not None and len(body) > limit:
             # Like a module whose buffer is too small: the request is dropped without an answer.
-            self.log(f"multi-read of {len(body)} IDs ignored (limit {self.max_multi_read})")
+            self.log(f"multi-read of {len(body)} IDs ignored (limit {limit})")
             return
         values = {i: self._lookup(self.pump.key(i)) for i in body}
         values = {i: value for i, value in values.items() if value is not None}
@@ -218,7 +241,13 @@ class Session:
         return value
 
     def _answer(self, request: p.Request, code: int, payload: bytes = b"") -> None:
-        self._transmit(p.CHANNEL_DATA, p.encode_response(request, code, payload))
+        self._answers += 1
+        if self.faults.lose_every and self._answers % self.faults.lose_every == 0:
+            self.log(f"losing the answer to {request.describe()}")
+        else:
+            self._transmit(p.CHANNEL_DATA, p.encode_response(request, code, payload))
+        if self.faults.pause_every and self._answers % self.faults.pause_every == 0:
+            self._pause()
 
     def _reload_pump(self) -> None:
         try:

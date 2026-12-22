@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from wilo_sim import protocol as p
-from wilo_sim.module import PinPolicy, Session
+from wilo_sim.module import Faults, PinPolicy, Session
 from wilo_sim.pump import DEFAULT_FILE, Pump
 
 # Same example as in docs/PROTOCOL.md and tests/test_protocol.cpp.
@@ -79,6 +79,25 @@ class TestSession(unittest.TestCase):
         h.session.on_credits(b"\x01")
         self.assertEqual(len(h.sent), 1)
 
+    def test_missing_session_replies(self):
+        h = Harness(faults=Faults(no_session_replies=True))
+        h.session.on_credits(b"\x18")
+        for data in ("0103010001", "0103010003", "0103010005", "0503010001"):
+            h.session.on_data(bytes.fromhex(data))
+        self.assertEqual([s.hex() for s in h.sent], ["050302000205"])
+
+    def test_lost_answers_and_pauses(self):
+        pauses = []
+        h = Harness(faults=Faults(lose_every=3, pause_every=2), pause=lambda: pauses.append(1))
+        h.log_in()
+        before = len(h.sent)
+        for _ in range(6):
+            h.session.on_data(READ_HEAD)
+        self.assertEqual((len(h.sent) - before, len(pauses)), (4, 3))
+        h.session.paused = True
+        h.session.on_data(READ_HEAD)
+        self.assertEqual(h.session.report.differences["request while the module reported no credits"], 1)
+
     def test_read(self):
         h = Harness()
         h.log_in()
@@ -108,7 +127,7 @@ class TestSession(unittest.TestCase):
 
     def test_multi_read_above_the_limit_is_not_answered(self):
         h = Harness()
-        h.session.max_multi_read = 2
+        h.session.faults.max_multi_read = 2
         h.log_in()
         before = len(h.sent)
         body = p.cbor_encode([0x08C5, 0xE249, 0x0681])
