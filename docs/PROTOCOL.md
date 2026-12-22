@@ -105,7 +105,7 @@ A long message is split into segments, each with its own header. The receiver jo
 
 ## Handshake
 
-Four request/response exchanges. The component waits for each answer. The app sends all four without waiting, reads only the state on channel `0x05` and ignores the session replies. If the module leaves out a session reply, or sends its state early, the app continues but the component times out.
+Four request/response exchanges. The app sends all four without waiting, reads only the state on channel `0x05` and ignores the session replies. The component does the same, so it also continues if the module leaves out a session reply.
 
 | # | Central → pump | Pump → central (observed) |
 |---|---|---|
@@ -114,7 +114,7 @@ Four request/response exchanges. The component waits for each answer. The app se
 | 3 | `01 03 01 00 05` | `01 03 02 00 06 13` |
 | 4 | `05 03 01 00 01` | `05 03 02 00 02 05` |
 
-The meaning of the session replies is unknown. The component only checks that they arrive on the expected channel. The reply on channel `0x05` is the authentication state described below.
+The meaning of the session replies is unknown. The reply on channel `0x05` is the authentication state described below.
 
 ## Authentication (PIN)
 

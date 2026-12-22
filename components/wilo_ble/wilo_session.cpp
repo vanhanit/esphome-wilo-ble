@@ -56,9 +56,16 @@ void Session::on_connected(uint32_t now) {
   this->failure_reason_.clear();
   this->failure_kind_ = FailureKind::NONE;
   this->pin_refused_ = false;
-  this->handshake_step_ = 0;
   this->set_state_(SessionState::HANDSHAKE);
-  this->send_handshake_step_(now);
+  this->deadline_ = now + this->config_.handshake_timeout_ms;
+  // All at once, like the app: only the authentication state matters, and the module may answer
+  // the session messages late or not at all.
+  for (size_t step = 0; step < HANDSHAKE_STEPS; step++) {
+    if (!this->transmit_(encode_handshake_step(step))) {
+      this->fail_(FailureKind::LINK, "Could not send handshake");
+      return;
+    }
+  }
 }
 
 void Session::on_disconnected() {
@@ -66,12 +73,6 @@ void Session::on_disconnected() {
   this->queue_.clear();
   this->in_flight_ = false;
   this->set_state_(SessionState::DISCONNECTED);
-}
-
-void Session::send_handshake_step_(uint32_t now) {
-  this->deadline_ = now + this->config_.handshake_timeout_ms;
-  if (!this->transmit_(encode_handshake_step(this->handshake_step_)))
-    this->fail_(FailureKind::LINK, "Could not send handshake");
 }
 
 void Session::on_data(const uint8_t *data, size_t len, uint32_t now) {
@@ -111,17 +112,11 @@ void Session::become_ready_(uint32_t now) {
 void Session::handle_frame_(const Frame &frame, uint32_t now) {
   switch (this->state_) {
     case SessionState::HANDSHAKE:
-      if (frame.channel != HANDSHAKE[this->handshake_step_].channel)
-        return;
-      if (this->handshake_step_ + 1 < HANDSHAKE_STEPS) {
-        this->handshake_step_++;
-        this->send_handshake_step_(now);
-        return;
-      }
-      // The last answer is the authentication state. Ask for the PIN unless it says otherwise.
-      if (!this->handle_auth_(frame, now)) {
+      if (parse_auth_state(frame) == AuthState::PIN_NEEDED) {
         this->deadline_ = now + this->config_.pin_timeout_ms;
         this->set_state_(SessionState::WAITING_FOR_PIN);
+      } else {
+        this->handle_auth_(frame, now);
       }
       return;
 
