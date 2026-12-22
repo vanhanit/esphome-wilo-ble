@@ -4,7 +4,9 @@
 // Pure C++ (no ESPHome/ESP-IDF) so the session logic can be unit-tested on a host.
 //
 // Flow: connected -> handshake -> waiting for PIN -> authenticating -> ready.
-// In "ready", queued parameter reads are sent strictly one at a time.
+// If the module accepts the client without a PIN, the two middle steps are skipped.
+// In "ready", queued reads and writes are sent strictly one at a time, writes first.
+// Several reads can go in one multi-read; the session finds how many the pump takes.
 // The PIN is only ever the one entered by the user; it is never guessed or retried.
 
 #include "wilo_protocol.h"
@@ -28,8 +30,15 @@ enum class SessionState : uint8_t {
 
 const char *session_state_to_string(SessionState state);
 
+enum class FailureKind : uint8_t {
+  NONE,
+  /// The module did not answer or the link broke; connecting again may help.
+  LINK,
+  /// The PIN is missing, unconfirmed, wrong or blocked.
+  PIN,
+};
+
 struct SessionConfig {
-  uint32_t node_id{protocol::DEFAULT_NODE_ID};
   uint32_t handshake_timeout_ms{5000};
   uint32_t pin_timeout_ms{300000};
   uint32_t request_timeout_ms{3000};
@@ -54,18 +63,54 @@ class Session {
   /// PIN read from the pump display. Accepted only while waiting for it.
   bool submit_pin(uint32_t pin, uint32_t now);
   /// Queue a read of a parameter. Duplicates of a queued or running read are ignored.
-  void request(uint16_t pid);
+  void request(protocol::Key key);
+  /// Queue reads of several parameters. Those without index go in multi-reads of up to
+  /// batch_size() IDs; the rest, and all of them once the pump refused a multi-read, as single
+  /// reads. IDs a multi-read answer leaves out are read again one by one.
+  /// While the search for the batch size runs, a list too short to test the size being tried is
+  /// filled up from `fillers`; they are not read otherwise, or when they are too few for it.
+  void request_many(const std::vector<protocol::Key> &keys, const std::vector<protocol::Key> &fillers = {});
+  /// IDs per multi-read now; 0 means single reads only. The session searches for the largest
+  /// size the pump answers, between batch_good() (the largest answered) and batch_bad() (the
+  /// smallest refused or unanswered): it tries the middle until the two are adjacent. Kept across
+  /// connections; the owner can store the limits and restore them with set_batch_limits().
+  size_t batch_size() const { return this->batch_size_; }
+  uint8_t batch_good() const { return this->batch_good_; }
+  uint8_t batch_bad() const { return this->batch_bad_; }
+  /// The search is over: batch_size() is the largest size the pump answers.
+  bool batch_learned() const { return this->batch_good_ + 1 >= this->batch_bad_; }
+  /// Restore limits found before. Ignored unless 1 <= good < bad <= MAX_MULTI_READ + 1. The
+  /// first multi-read then tries `bad` once more, in case that failure was only a lost answer.
+  void set_batch_limits(uint8_t good, uint8_t bad);
+  /// Called when the search ends, also when it ends again with other limits.
+  std::function<void(uint8_t good, uint8_t bad)> on_batch_learned;
+  /// Queue a write of an unsigned integer. It goes ahead of queued reads, and replaces a
+  /// queued write to the same parameter. Once the pump confirms it, the parameter is read back,
+  /// unless `read_back` is false (for triggers such as the energy meter reset).
+  /// Returns false unless the session is ready.
+  bool write(protocol::Key key, uint32_t value, bool read_back = true);
   /// Drive timeouts and send the next queued request.
   void tick(uint32_t now);
 
   SessionState state() const { return this->state_; }
+  FailureKind failure_kind() const { return this->failure_kind_; }
+  /// The module refused the PIN, as opposed to not answering.
+  bool pin_refused() const { return this->pin_refused_; }
   const std::string &failure_reason() const { return this->failure_reason_; }
   size_t queued() const { return this->queue_.size(); }
+  /// Writes not yet confirmed, queued or running.
+  bool write_pending(protocol::Key key) const;
   bool request_in_flight() const { return this->in_flight_; }
 
   // Events. All optional.
   std::function<void(SessionState)> on_state;
-  std::function<void(uint16_t pid, const protocol::Value &value)> on_value;
+  std::function<void(protocol::Key key, const protocol::Value &value)> on_value;
+  /// The pump refused a read, e.g. because it does not have the parameter.
+  std::function<void(protocol::Key key, uint8_t code)> on_error;
+  /// The pump confirmed a write.
+  std::function<void(protocol::Key key, uint32_t value)> on_written;
+  /// The pump refused a write, or it was not answered (code 0).
+  std::function<void(protocol::Key key, uint8_t code)> on_write_failed;
   /// The session cannot continue; the owner should disconnect.
   std::function<void(const std::string &reason)> on_failure;
   /// Every frame sent (tx = true) or received, for debug logging.
@@ -73,7 +118,10 @@ class Session {
 
  protected:
   void set_state_(SessionState state);
-  void fail_(const std::string &reason);
+  void fail_(FailureKind kind, const std::string &reason);
+  /// Returns false if the authentication state leaves the session unchanged.
+  bool handle_auth_(const protocol::Frame &frame, uint32_t now);
+  void become_ready_(uint32_t now);
   bool transmit_(const std::vector<uint8_t> &frame);
   void send_handshake_step_(uint32_t now);
   void handle_frame_(const protocol::Frame &frame, uint32_t now);
@@ -85,14 +133,37 @@ class Session {
   protocol::FrameAssembler assembler_;
   SessionState state_{SessionState::DISCONNECTED};
   std::string failure_reason_;
+  FailureKind failure_kind_{FailureKind::NONE};
+  bool pin_refused_{false};
   size_t handshake_step_{0};
   uint32_t deadline_{0};
 
-  std::deque<uint16_t> queue_;
+  struct Request {
+    protocol::Key key;
+    bool write;
+    uint32_t value;
+    bool read_back;
+    /// Multi-read: the IDs; key is then PID_MULTI_READ.
+    std::vector<uint16_t> pids{};
+  };
+  bool is_queued_read_(protocol::Key key) const;
+  void queue_after_writes_(std::deque<Request> &&reads);
+  void handle_multi_read_(const Request &done, const protocol::Response &response);
+  /// A multi-read failed: try the IDs again in smaller batches, or one by one.
+  void retry_multi_read_(const Request &done, bool refused);
+  void multi_read_answered_(size_t count);
+  void update_batch_size_();
+  std::deque<Request> queue_;
   bool in_flight_{false};
-  uint16_t in_flight_pid_{0};
+  Request in_flight_request_{0, false, 0, false};
+  protocol::Key in_flight_key_{0};
   uint16_t seq_{0};
   uint8_t consecutive_timeouts_{0};
+  size_t batch_size_{protocol::MAX_MULTI_READ};
+  uint8_t batch_good_{1};
+  uint8_t batch_bad_{protocol::MAX_MULTI_READ + 1};
+  uint8_t reported_good_{0};
+  uint8_t reported_bad_{0};
 };
 
 }  // namespace esphome::wilo_ble

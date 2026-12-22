@@ -18,3 +18,4 @@ endfunction()
 
 wilo_test(test_protocol ${COMPONENT_DIR}/wilo_protocol.cpp)
 wilo_test(test_session ${COMPONENT_DIR}/wilo_session.cpp ${COMPONENT_DIR}/wilo_protocol.cpp)
+wilo_test(test_stored_pin ${COMPONENT_DIR}/wilo_protocol.cpp)

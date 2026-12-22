@@ -13,11 +13,12 @@ AUTO_LOAD = ["sensor", "text_sensor"]
 MULTI_CONF = True
 
 CONF_WILO_BLE_ID = "wilo_ble_id"
-CONF_NODE_ID = "node_id"
 CONF_HANDSHAKE_TIMEOUT = "handshake_timeout"
 CONF_PIN_TIMEOUT = "pin_timeout"
 CONF_REQUEST_TIMEOUT = "request_timeout"
 CONF_MAX_CONNECTION_ATTEMPTS = "max_connection_attempts"
+CONF_SETTINGS_INTERVAL = "settings_interval"
+CONF_POLL = "poll"
 
 wilo_ble_ns = cg.esphome_ns.namespace("wilo_ble")
 WiloBle = wilo_ble_ns.class_(
@@ -27,12 +28,20 @@ SendPinAction = wilo_ble_ns.class_("SendPinAction", automation.Action)
 ConnectAction = wilo_ble_ns.class_("ConnectAction", automation.Action)
 DisconnectAction = wilo_ble_ns.class_("DisconnectAction", automation.Action)
 
+
+def pin_code(value):
+    """Accept exactly four digits. Quotes keep YAML from reading 0123 as an octal number."""
+    value = cv.string_strict(value)
+    if len(value) != 4 or not (value.isascii() and value.isdigit()):
+        raise cv.Invalid('The PIN must be four digits in quotes, for example "0123"')
+    return value
+
+
 CONFIG_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(WiloBle),
-            # Seen in captures from one pump; may differ per device.
-            cv.Optional(CONF_NODE_ID, default=0x3CE106E7): cv.hex_uint32_t,
+            cv.Optional(CONF_PIN): cv.sensitive(pin_code),
             cv.Optional(
                 CONF_HANDSHAKE_TIMEOUT, default="5s"
             ): cv.positive_time_period_milliseconds,
@@ -45,9 +54,13 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_MAX_CONNECTION_ATTEMPTS, default=3): cv.int_range(
                 min=1, max=50
             ),
+            # Settings are read this often; measurements every update_interval.
+            cv.Optional(
+                CONF_SETTINGS_INTERVAL, default="60s"
+            ): cv.positive_time_period_milliseconds,
         }
     )
-    .extend(cv.polling_component_schema("30s"))
+    .extend(cv.polling_component_schema("10s"))
     .extend(ble_client.BLE_CLIENT_SCHEMA)
 )
 
@@ -56,6 +69,18 @@ WILO_BLE_CHILD_SCHEMA = cv.Schema(
         cv.GenerateID(CONF_WILO_BLE_ID): cv.use_id(WiloBle),
     }
 )
+
+
+Poll = wilo_ble_ns.enum("Poll", is_class=True)
+POLL_CLASSES = {"live": Poll.LIVE, "setting": Poll.SETTING, "static": Poll.STATIC}
+# How often an entity's parameter is read: live every update_interval, setting every
+# settings_interval, static only after connecting. Each entity type has a default.
+POLL_SCHEMA = cv.Schema({cv.Optional(CONF_POLL): cv.enum(POLL_CLASSES, lower=True)})
+
+
+def apply_poll(hub, key, config):
+    if CONF_POLL in config:
+        cg.add(hub.set_poll(key, config[CONF_POLL]))
 
 
 def parameter_id(value):
@@ -68,13 +93,25 @@ def parameter_id(value):
     return cv.hex_uint16_t(value)
 
 
+CONF_INDEX = "index"
+# Some settings are kept per control function: the same id with the CFID as index.
+INDEX_SCHEMA = cv.int_range(min=0, max=0xFFFE)
+
+
+def parameter_key(parameter, index=None):
+    """The key the C++ side uses: the id, with index + 1 in the upper 16 bits."""
+    return parameter if index is None else parameter | ((index + 1) << 16)
+
+
 async def to_code(config):
     var = await ble_client.new_ble_node_component(config)
-    cg.add(var.set_node_id(config[CONF_NODE_ID]))
     cg.add(var.set_handshake_timeout(config[CONF_HANDSHAKE_TIMEOUT]))
     cg.add(var.set_pin_timeout(config[CONF_PIN_TIMEOUT]))
     cg.add(var.set_request_timeout(config[CONF_REQUEST_TIMEOUT]))
+    if CONF_PIN in config:
+        cg.add(var.set_pin(int(config[CONF_PIN], 10)))
     cg.add(var.set_max_connection_attempts(config[CONF_MAX_CONNECTION_ATTEMPTS]))
+    cg.add(var.set_settings_interval(config[CONF_SETTINGS_INTERVAL]))
 
 
 @automation.register_action(

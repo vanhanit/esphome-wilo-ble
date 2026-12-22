@@ -32,7 +32,8 @@ void Session::set_state_(SessionState state) {
     this->on_state(state);
 }
 
-void Session::fail_(const std::string &reason) {
+void Session::fail_(FailureKind kind, const std::string &reason) {
+  this->failure_kind_ = kind;
   this->failure_reason_ = reason;
   this->queue_.clear();
   this->in_flight_ = false;
@@ -53,6 +54,8 @@ void Session::on_connected(uint32_t now) {
   this->in_flight_ = false;
   this->consecutive_timeouts_ = 0;
   this->failure_reason_.clear();
+  this->failure_kind_ = FailureKind::NONE;
+  this->pin_refused_ = false;
   this->handshake_step_ = 0;
   this->set_state_(SessionState::HANDSHAKE);
   this->send_handshake_step_(now);
@@ -68,7 +71,7 @@ void Session::on_disconnected() {
 void Session::send_handshake_step_(uint32_t now) {
   this->deadline_ = now + this->config_.handshake_timeout_ms;
   if (!this->transmit_(encode_handshake_step(this->handshake_step_)))
-    this->fail_("Could not send handshake");
+    this->fail_(FailureKind::LINK, "Could not send handshake");
 }
 
 void Session::on_data(const uint8_t *data, size_t len, uint32_t now) {
@@ -81,40 +84,87 @@ void Session::on_data(const uint8_t *data, size_t len, uint32_t now) {
   }
 }
 
+bool Session::handle_auth_(const Frame &frame, uint32_t now) {
+  switch (parse_auth_state(frame)) {
+    case AuthState::ACCEPTED:
+      this->become_ready_(now);
+      return true;
+    case AuthState::REJECTED:
+      this->pin_refused_ = true;
+      this->fail_(FailureKind::PIN, "Wrong PIN");
+      return true;
+    case AuthState::BLOCKED:
+      this->pin_refused_ = true;
+      this->fail_(FailureKind::PIN, "Pump is blocked after too many wrong PINs");
+      return true;
+    default:
+      return false;
+  }
+}
+
+void Session::become_ready_(uint32_t now) {
+  this->consecutive_timeouts_ = 0;
+  this->set_state_(SessionState::READY);
+  this->send_next_request_(now);
+}
+
 void Session::handle_frame_(const Frame &frame, uint32_t now) {
   switch (this->state_) {
     case SessionState::HANDSHAKE:
       if (frame.channel != HANDSHAKE[this->handshake_step_].channel)
         return;
-      this->handshake_step_++;
-      if (this->handshake_step_ >= HANDSHAKE_STEPS) {
+      if (this->handshake_step_ + 1 < HANDSHAKE_STEPS) {
+        this->handshake_step_++;
+        this->send_handshake_step_(now);
+        return;
+      }
+      // The last answer is the authentication state. Ask for the PIN unless it says otherwise.
+      if (!this->handle_auth_(frame, now)) {
         this->deadline_ = now + this->config_.pin_timeout_ms;
         this->set_state_(SessionState::WAITING_FOR_PIN);
-      } else {
-        this->send_handshake_step_(now);
       }
       return;
 
+    case SessionState::WAITING_FOR_PIN:
     case SessionState::AUTHENTICATING:
-      if (is_pin_ack(frame)) {
-        this->consecutive_timeouts_ = 0;
-        this->set_state_(SessionState::READY);
-        this->send_next_request_(now);
-      }
+      this->handle_auth_(frame, now);
       return;
 
     case SessionState::READY: {
       if (frame.channel != CHANNEL_DATA)
         return;
-      ReadResponse response;
-      if (!parse_read_response(frame.payload, response))
+      Response response;
+      if (!this->in_flight_ || !parse_response(frame.payload, response) || response.is_empty_ack())
         return;
-      if (!this->in_flight_ || response.seq != this->seq_)
-        return;  // stale or unexpected answer
+      // Acknowledgements and resets repeat the message ID; a separate answer only repeats the token.
+      bool separate = response.type == CoapType::CONFIRMABLE || response.type == CoapType::NON_CONFIRMABLE;
+      if (separate ? !response.has_pid : response.seq != this->seq_)
+        return;
+      if (response.has_pid && (response.pid != key_pid(this->in_flight_key_) ||
+                               response.has_index != key_has_index(this->in_flight_key_) ||
+                               (response.has_index && response.index != key_index(this->in_flight_key_))))
+        return;
       this->in_flight_ = false;
       this->consecutive_timeouts_ = 0;
-      if (this->on_value)
-        this->on_value(response.pid, response.value);
+      const Request done = this->in_flight_request_;
+      if (done.write) {
+        if (response.is_success()) {
+          // Read it back, so entities show what the pump now has.
+          if (done.read_back)
+            this->queue_.push_front({done.key, false, 0, false});
+          if (this->on_written)
+            this->on_written(done.key, done.value);
+        } else if (this->on_write_failed) {
+          this->on_write_failed(done.key, response.code);
+        }
+      } else if (!done.pids.empty()) {
+        this->handle_multi_read_(done, response);
+      } else if (response.is_content()) {
+        if (this->on_value)
+          this->on_value(done.key, response.value);
+      } else if (this->on_error) {
+        this->on_error(done.key, response.code);
+      }
       this->send_next_request_(now);
       return;
     }
@@ -130,55 +180,264 @@ bool Session::submit_pin(uint32_t pin, uint32_t now) {
   this->deadline_ = now + this->config_.handshake_timeout_ms;
   this->set_state_(SessionState::AUTHENTICATING);
   if (!this->transmit_(encode_pin(static_cast<uint16_t>(pin)))) {
-    this->fail_("Could not send PIN");
+    this->fail_(FailureKind::LINK, "Could not send PIN");
     return false;
   }
   return true;
 }
 
-void Session::request(uint16_t pid) {
-  if (this->in_flight_ && this->in_flight_pid_ == pid)
+bool Session::is_queued_read_(Key key) const {
+  auto has = [key](const Request &r) {
+    if (r.write)
+      return false;
+    if (r.pids.empty())
+      return r.key == key;
+    return !key_has_index(key) && std::find(r.pids.begin(), r.pids.end(), key_pid(key)) != r.pids.end();
+  };
+  return (this->in_flight_ && has(this->in_flight_request_)) || std::any_of(this->queue_.begin(), this->queue_.end(), has);
+}
+
+void Session::request(Key key) {
+  if (!this->is_queued_read_(key))
+    this->queue_.push_back({key, false, 0, false});
+}
+
+void Session::request_many(const std::vector<Key> &requested, const std::vector<Key> &fillers) {
+  std::vector<Key> keys = requested;
+  if (!this->batch_learned() && !fillers.empty()) {
+    std::vector<Key> batchable;
+    auto add = [&](Key key) {
+      if (!key_has_index(key) && !this->is_queued_read_(key) &&
+          std::find(batchable.begin(), batchable.end(), key) == batchable.end()) {
+        batchable.push_back(key);
+        return true;
+      }
+      return false;
+    };
+    for (Key key : requested)
+      add(key);
+    std::vector<Key> extra;
+    for (Key key : fillers) {
+      if (batchable.size() >= this->batch_size_)
+        break;
+      if (add(key))
+        extra.push_back(key);
+    }
+    if (batchable.size() >= this->batch_size_)
+      keys.insert(keys.end(), extra.begin(), extra.end());
+  }
+  Request batch{make_key(PID_MULTI_READ), false, 0, false};
+  auto flush = [&]() {
+    if (batch.pids.size() == 1) {
+      this->queue_.push_back({make_key(batch.pids[0]), false, 0, false});
+    } else if (!batch.pids.empty()) {
+      this->queue_.push_back(batch);
+    }
+    batch.pids.clear();
+  };
+  for (Key key : keys) {
+    if (this->is_queued_read_(key) ||
+        (!key_has_index(key) && std::find(batch.pids.begin(), batch.pids.end(), key_pid(key)) != batch.pids.end()))
+      continue;
+    if (key_has_index(key) || this->batch_size_ < 2) {
+      this->queue_.push_back({key, false, 0, false});
+      continue;
+    }
+    batch.pids.push_back(key_pid(key));
+    if (batch.pids.size() >= this->batch_size_)
+      flush();
+  }
+  flush();
+}
+
+void Session::handle_multi_read_(const Request &done, const Response &response) {
+  std::vector<std::pair<uint16_t, Value>> entries;
+  if (!response.is_success() || !decode_multi_read(response.body, entries)) {
+    // 4.04 and 4.05: the module has no multi-read at all. Other answers may mean "too many".
+    bool refused = response.code == 0x84 || response.code == 0x85 || response.is_success();
+    this->retry_multi_read_(done, refused);
     return;
-  if (std::find(this->queue_.begin(), this->queue_.end(), pid) != this->queue_.end())
+  }
+  this->multi_read_answered_(done.pids.size());
+  std::vector<Key> missing;
+  for (uint16_t pid : done.pids) {
+    auto it = std::find_if(entries.begin(), entries.end(), [pid](const auto &e) { return e.first == pid; });
+    if (it == entries.end())
+      missing.push_back(make_key(pid));
+  }
+  // Values are reported in the order requested, as single reads would be.
+  for (uint16_t pid : done.pids) {
+    for (const auto &entry : entries) {
+      if (entry.first == pid && this->on_value)
+        this->on_value(make_key(pid), entry.second);
+    }
+  }
+  // A single read tells whether the pump lacks the parameter or only left it out.
+  std::deque<Request> reads;
+  for (Key key : missing)
+    reads.push_back({key, false, 0, false});
+  this->queue_after_writes_(std::move(reads));
+}
+
+void Session::queue_after_writes_(std::deque<Request> &&reads) {
+  auto it = std::find_if(this->queue_.begin(), this->queue_.end(), [](const Request &r) { return !r.write; });
+  this->queue_.insert(it, std::make_move_iterator(reads.begin()), std::make_move_iterator(reads.end()));
+}
+
+void Session::set_batch_limits(uint8_t good, uint8_t bad) {
+  if (good < 1 || good >= bad || bad > MAX_MULTI_READ + 1)
     return;
-  this->queue_.push_back(pid);
+  this->batch_good_ = good;
+  this->reported_good_ = good;
+  this->reported_bad_ = bad;
+  if (bad > MAX_MULTI_READ) {
+    this->batch_bad_ = bad;
+    this->update_batch_size_();
+    return;
+  }
+  // Try the size that failed once more: if that failure was a lost answer, the search goes on
+  // upwards. If it fails again, the limits are the same and nothing needs storing.
+  this->batch_bad_ = MAX_MULTI_READ + 1;
+  this->batch_size_ = bad;
+}
+
+void Session::update_batch_size_() {
+  if (this->batch_learned()) {
+    this->batch_size_ = this->batch_good_ >= 2 ? this->batch_good_ : 0;
+    if (this->on_batch_learned && (this->batch_good_ != this->reported_good_ || this->batch_bad_ != this->reported_bad_)) {
+      this->reported_good_ = this->batch_good_;
+      this->reported_bad_ = this->batch_bad_;
+      this->on_batch_learned(this->batch_good_, this->batch_bad_);
+    }
+  } else {
+    // Halfway between what worked and what did not: down after a failure, up after a success.
+    this->batch_size_ = (this->batch_good_ + this->batch_bad_) / 2;
+  }
+}
+
+void Session::multi_read_answered_(size_t count) {
+  if (count > this->batch_good_)
+    this->batch_good_ = static_cast<uint8_t>(count);
+  // A size that failed before now worked: that failure was a lost answer, not a limit.
+  if (this->batch_good_ >= this->batch_bad_)
+    this->batch_bad_ = static_cast<uint8_t>(std::min<size_t>(this->batch_good_ + 1, MAX_MULTI_READ + 1));
+  // Only an answer at the size being tried moves the search on; a shorter list proves less.
+  if (count >= this->batch_size_ || this->batch_learned())
+    this->update_batch_size_();
+}
+
+void Session::retry_multi_read_(const Request &done, bool refused) {
+  const size_t count = done.pids.size();
+  if (refused) {
+    this->batch_good_ = 1;
+    this->batch_bad_ = 2;
+  } else {
+    // A size that worked before failing now: search again below it.
+    if (count <= this->batch_good_)
+      this->batch_good_ = static_cast<uint8_t>(std::max<size_t>(1, count / 2));
+    this->batch_bad_ = static_cast<uint8_t>(std::min<size_t>(this->batch_bad_, count));
+  }
+  this->update_batch_size_();
+  // Queue the IDs again ahead of other reads, so the values still arrive in this poll.
+  std::deque<Request> rest;
+  rest.swap(this->queue_);
+  std::vector<Key> keys;
+  for (uint16_t pid : done.pids)
+    keys.push_back(make_key(pid));
+  this->request_many(keys);
+  std::deque<Request> retried;
+  retried.swap(this->queue_);
+  this->queue_ = std::move(rest);
+  this->queue_after_writes_(std::move(retried));
+}
+
+bool Session::write(Key key, uint32_t value, bool read_back) {
+  if (this->state_ != SessionState::READY)
+    return false;
+  auto it = this->queue_.begin();
+  for (; it != this->queue_.end() && it->write; ++it) {
+    if (it->key == key) {
+      it->value = value;
+      it->read_back = read_back;
+      return true;
+    }
+  }
+  this->queue_.insert(it, {key, true, value, read_back});
+  return true;
+}
+
+bool Session::write_pending(Key key) const {
+  if (this->in_flight_ && this->in_flight_request_.write && this->in_flight_key_ == key)
+    return true;
+  return std::any_of(this->queue_.begin(), this->queue_.end(),
+                     [key](const Request &r) { return r.write && r.key == key; });
 }
 
 void Session::send_next_request_(uint32_t now) {
   if (this->state_ != SessionState::READY || this->in_flight_ || this->queue_.empty())
     return;
-  uint16_t pid = this->queue_.front();
+  // A multi-read queued before the batch size went down is split up again first.
+  while (!this->queue_.empty() && !this->queue_.front().pids.empty() &&
+         this->queue_.front().pids.size() > this->batch_size_) {
+    Request big = std::move(this->queue_.front());
+    this->queue_.pop_front();
+    std::deque<Request> rest;
+    rest.swap(this->queue_);
+    std::vector<Key> keys;
+    for (uint16_t pid : big.pids)
+      keys.push_back(make_key(pid));
+    this->request_many(keys);
+    for (auto &r : rest)
+      this->queue_.push_back(std::move(r));
+  }
+  if (this->queue_.empty())
+    return;
+  const Request request = this->queue_.front();
   this->queue_.pop_front();
   this->seq_++;
   if (this->seq_ == 0)
     this->seq_ = 1;
   this->in_flight_ = true;
-  this->in_flight_pid_ = pid;
+  this->in_flight_request_ = request;
+  this->in_flight_key_ = request.key;
   this->deadline_ = now + this->config_.request_timeout_ms;
-  if (!this->transmit_(encode_read_request(this->seq_, pid, this->config_.node_id)))
-    this->fail_("Could not send request");
+  auto frame = request.write          ? encode_write_request(this->seq_, request.key, request.value)
+               : request.pids.empty() ? encode_read_request(this->seq_, request.key)
+                                      : encode_multi_read_request(this->seq_, request.pids);
+  if (!this->transmit_(frame))
+    this->fail_(FailureKind::LINK, "Could not send request");
 }
 
 void Session::tick(uint32_t now) {
   switch (this->state_) {
     case SessionState::HANDSHAKE:
       if (expired_(now, this->deadline_))
-        this->fail_("No answer to handshake");
+        this->fail_(FailureKind::LINK, "No answer to handshake");
       break;
     case SessionState::WAITING_FOR_PIN:
       if (expired_(now, this->deadline_))
-        this->fail_("PIN not entered in time");
+        this->fail_(FailureKind::PIN, "PIN not entered in time");
       break;
     case SessionState::AUTHENTICATING:
       if (expired_(now, this->deadline_))
-        this->fail_("PIN not accepted");
+        this->fail_(FailureKind::PIN, "PIN not accepted");
       break;
     case SessionState::READY:
       if (this->in_flight_ && expired_(now, this->deadline_)) {
         this->in_flight_ = false;
+        if (!this->in_flight_request_.pids.empty()) {
+          // The module may not answer a request that is too long for it. Smaller batches, down
+          // to single reads, find out; single reads then also tell whether the link is gone.
+          this->retry_multi_read_(this->in_flight_request_, false);
+          this->send_next_request_(now);
+          break;
+        }
         this->consecutive_timeouts_++;
+        // A write is not repeated: the pump may have applied it and only the answer got lost.
+        if (this->in_flight_request_.write && this->on_write_failed)
+          this->on_write_failed(this->in_flight_key_, 0);
         if (this->consecutive_timeouts_ >= this->config_.max_request_timeouts) {
-          this->fail_("Pump stopped answering");
+          this->fail_(FailureKind::LINK, "Pump stopped answering");
           break;
         }
       }
