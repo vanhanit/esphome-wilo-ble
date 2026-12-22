@@ -2,3 +2,6 @@ build/
 __pycache__/
 *.pyc
 .esphome/
+resources/
+__pycache__/
+.venv/

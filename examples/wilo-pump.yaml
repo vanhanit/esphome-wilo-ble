@@ -1,5 +1,5 @@
 # Reads a Wilo Stratos PICO plus through the Wilo-Smart Connect module BT.
-# Read-only: nothing is written to the pump.
+# The number, switch, select and button entities under "Settings" write to the pump; remove them to only read.
 esphome:
   name: wilo-pump
   friendly_name: Wilo pump
@@ -34,51 +34,39 @@ ble_client:
 wilo_ble:
   id: wilo
   ble_client_id: wilo_client
-  update_interval: 30s
+  update_interval: 10s     # measurements; all values are read right after connecting
+  settings_interval: 60s   # settings; both can be changed in Home Assistant, see the numbers below
+  # Reconnect without a person at the pump. Needs "Dynamic PIN" turned off in the module, see README.md.
+  # pin: !secret wilo_pin   # four digits in quotes, e.g. "0123"
 
 sensor:
   - platform: wilo_ble
-    parameter: 0x08fd
-    name: Speed
-    unit_of_measurement: rpm
-    state_class: measurement
-    accuracy_decimals: 0
-  - platform: wilo_ble
-    parameter: 0x08fe
-    name: Flow
-    value_mask: 0xFFFF   # upper bits look like flags
-    unit_of_measurement: m³/h
-    state_class: measurement
-    accuracy_decimals: 3
-    filters:
-      - multiply: 0.001
-  - platform: wilo_ble
-    parameter: 0x03a2
+    type: head
     name: Head
-    unit_of_measurement: m
-    state_class: measurement
-    accuracy_decimals: 2
-    filters:
-      - multiply: 0.0001
   - platform: wilo_ble
-    parameter: 0x09ee
+    type: flow   # compare with the pump display, see docs/PROTOCOL.md
+    name: Flow
+  - platform: wilo_ble
+    type: speed
+    name: Speed
+  - platform: wilo_ble
+    type: temperature
+    name: Water temperature
+  - platform: wilo_ble
+    type: power
     name: Power
-    device_class: power
-    unit_of_measurement: W
-    state_class: measurement
-    accuracy_decimals: 1
-    filters:
-      - multiply: 0.5
   - platform: wilo_ble
-    parameter: 0x09dc
+    type: energy
+    name: Energy
+  - platform: wilo_ble
+    type: operating_time
     name: Operating time
-    device_class: duration
-    unit_of_measurement: h
-    state_class: total_increasing
-    entity_category: diagnostic
-    accuracy_decimals: 0
-    filters:
-      - multiply: 0.000277778
+  - platform: wilo_ble
+    type: batch_size   # how many parameters the pump answers per request
+    name: Parameters per request
+  - platform: wilo_ble
+    type: maintenance_remaining_time
+    name: Air venting or restart, time left
 
 text_sensor:
   - platform: wilo_ble
@@ -88,35 +76,75 @@ text_sensor:
     parameter: 0x0f02
     name: Pump name
     entity_category: diagnostic
+  - platform: wilo_ble
+    parameter: 0x0b44
+    format: version
+    name: Pump software version
+    entity_category: diagnostic
 
-# Type the 4-digit PIN that the pump display shows, then press Send PIN.
 number:
-  - platform: template
-    id: wilo_pin
+  # Type the 4-digit PIN that the pump display shows; it is sent when the pump asks for it.
+  # Not needed with `pin:` above. Add `remember: true` if the module's PIN never changes.
+  - platform: wilo_ble
+    type: pin
     name: PIN
-    icon: mdi:form-textbox-password
-    mode: box
-    min_value: 0
-    max_value: 9999
-    step: 1
-    optimistic: true
-    entity_category: config
+  # How often values are read, adjustable from Home Assistant
+  - platform: wilo_ble
+    type: update_interval
+    name: Update interval
+  - platform: wilo_ble
+    type: settings_interval
+    name: Settings interval
+  # Settings
+  - platform: wilo_ble
+    type: setpoint
+    name: Setpoint   # m; scale and limits are read from the pump, as the app does
+  # Settings of the floor heating mode; radiators has `type: radiators` instead of floor_area.
+  - platform: wilo_ble
+    type: floor_area
+    name: Heated floor area
+  - platform: wilo_ble
+    type: setpoint_multiplier
+    name: Setpoint multiplier
+
+switch:
+  # On: connect and stay connected; off: disconnect.
+  - platform: wilo_ble
+    type: connection
+    name: Connection
+  # Settings
+  - platform: wilo_ble
+    type: pump
+    name: Pump
+  - platform: wilo_ble
+    type: night_setback
+    name: Night setback
+
+select:
+  # Settings
+  - platform: wilo_ble
+    type: control_mode
+    name: Control mode
+  - platform: wilo_ble
+    type: speed_step   # only used in constant speed mode
+    name: Speed step
+
+binary_sensor:
+  - platform: wilo_ble
+    type: air_venting
+    name: Air venting running
+  - platform: wilo_ble
+    type: manual_restart
+    name: Manual restart running
 
 button:
-  - platform: template
-    name: Send PIN
-    icon: mdi:send
-    on_press:
-      - wilo_ble.send_pin:
-          id: wilo
-          pin: !lambda return (uint32_t) id(wilo_pin).state;
-  - platform: template
-    name: Connect
-    icon: mdi:bluetooth-connect
-    on_press:
-      - wilo_ble.connect: wilo
-  - platform: template
-    name: Disconnect
-    icon: mdi:bluetooth-off
-    on_press:
-      - wilo_ble.disconnect: wilo
+  # Settings
+  - platform: wilo_ble
+    type: reset_energy
+    name: Reset energy meter
+  - platform: wilo_ble
+    type: air_venting
+    name: Start air venting
+  - platform: wilo_ble
+    type: manual_restart
+    name: Start manual restart

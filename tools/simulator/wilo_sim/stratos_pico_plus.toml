@@ -1,0 +1,118 @@
+# Data points of the simulated pump. Edit while the simulator runs; changes apply at the next read.
+#
+# raw value sent = value * divisor + offset
+# wave    = the value swings by this much, so the app shows that it is live
+# counter = the value grows by one per second
+# live    = take the value from the pump model in [model]: head, flow, speed, power,
+#           energy_total, energy_since_reset or operating_time. For the counters,
+#           value is where they start.
+# cbor    = send exactly these CBOR bytes instead of a value
+# An ID may have an index: "03e8/1".
+#
+# "guess" in a comment means that only the ID and name are known, not which values a real pump sends.
+
+[device]
+name = "Stratos PICO 0067"   # Bluetooth name
+wcid = 0x00C0FFEE            # shown by the app as hex
+article = 4244375
+pump_type = 1                # 1 = Pico, 2 = Pico-Z
+status = 0                   # 0 = OK, 1 = warning, 2 and 3 = error
+
+[model]
+# Head, flow, speed and power follow the setpoint (0079), control mode (0001), on/off (0669),
+# override mode (066a) and night setback (025a), and drift as if radiator valves open and close.
+max_head = 6.0     # m at full speed and no flow; also the setpoint scale
+max_flow = 4.0     # m3/h at full speed and no head
+max_speed = 4300   # rpm, guess
+min_speed = 800    # rpm, guess
+system = 8.6       # H = system * Q^2 with the valves half open
+efficiency = 0.35
+idle_power = 2.0   # W
+noise = 0.01       # relative jitter on every read
+counter_speed = 60 # energy and running time count 60 times faster, so the app shows them change
+
+[data_points]
+# Live values
+08fd = { name = "delivery head (m)", value = 2.2, divisor = 1024, live = "head" }
+08fe = { name = "volume flow (m3/h)", value = 0.66, divisor = 1024, offset = 0x80000000, live = "flow" }
+09d9 = { name = "motor speed (rpm)", value = 2477, divisor = 2, offset = 0x8000, live = "speed" }
+03a2 = { name = "medium temperature (C)", value = 35.1, divisor = 256, offset = 14335, wave = 1 }
+09ee = { name = "electrical power (W)", value = 12, divisor = 2, live = "power" }
+09ed = { name = "input voltage (V)", value = 230, divisor = 128 }
+0a0c = { name = "total energy (kWh)", value = 123.5, divisor = 128, live = "energy_total" }
+0a23 = { name = "energy since reset (kWh)", value = 12.5, divisor = 128, live = "energy_since_reset" }   # app: raw / 128 kWh
+09dc = { name = "motor operating time (s)", value = 3257280, live = "operating_time" }
+
+# Settings
+0079 = { name = "setpoint (0..1)", value = 0.367, divisor = 16384 }
+06f5 = { name = "setpoint minimum", cbor = "a308190555 0a190555 1828190555" }  # app: map from basic control mode to raw / 16384 x scale; 0.5 m is a guess
+06f6 = { name = "setpoint maximum", cbor = "a308194000 0a194000 1828194000" }  # app: map from basic control mode to raw / 16384 x scale; 6 m is a guess
+0001 = { name = "control mode", value = 8 }                 # app: with installation 0, 8 means delta-p c; 1 means speed n
+0669 = { name = "pump on/off", value = 1 }                  # app: on when the value is 1; it writes 01 and 00. The forum read ff01/ff00
+066a = { name = "override mode", value = 0 }                # guess
+06fd = { name = "second parameter set", value = 0 }         # guess
+0939 = { name = "maximum head (m)", value = 6, divisor = 1024, offset = 0x80000000 }    # app: (raw - 0x80000000) / 1024
+093b = { name = "maximum flow (m3/h)", value = 4, divisor = 1024, offset = 0x80000000 }
+093f = { name = "flow limit (m3/h)", value = 4, divisor = 1024, offset = 0x80000000 }
+
+# From the UART capture in the forum
+08c5 = { name = "unknown, from capture", value = 1 }
+067d = { name = "unknown, from capture", value = 2 }
+067f = { name = "active influences, override", value = 0xFC }
+0681 = { name = "active influences, source", value = 9 }
+0680 = { name = "active influences, flow", value = 0 }      # guess
+
+# Identity
+0f02 = { name = "device name", value = "Stratos PICO 0067" }
+0f03 = { name = "location", value = "Simulator" }
+0b3d = { name = "type label", value = "Stratos PICO plus 25/0,5-6" }   # guess
+0b42 = { name = "serial number", value = "2312004711" }        # app: text, shown as is; a made-up number, the format of real ones is not known
+0b44 = { name = "software version", value = 10400 }                    # integer; the app shows its decimal digits in pairs: "01.04.00"
+
+# Installation, all guesses
+0bc3 = { name = "market segment", value = 0 }
+0bc4 = { name = "application", value = 0 }
+0bc5 = { name = "sub-application", value = 0 }
+0bc6 = { name = "installation", value = 0 }
+
+# Asked for by Wilo-Assistant 4.16.48 right after the PIN (names from the app). Values are guesses.
+"0b36/0" = { name = "device UUID, word 0", value = 0x3f2a9c1e }        # app: other pumps read it with index 0..3, an integer each
+"0b36/1" = { name = "device UUID, word 1", value = 0x7b444d0a }
+"0b36/2" = { name = "device UUID, word 2", value = 0x9e610c5d }
+"0b36/3" = { name = "device UUID, word 3", value = 0x2b8a0067 }
+0b3a = { name = "module ID (WCID)", value = 0x00C0FFEE }                         # same as advertised
+0b45 = { name = "hardware ID", cbor = "a3000101000203" }                          # app: a map of three numbers, shown in hex as "1-0.3"; values are guesses
+0b3f = { name = "type label, pump type", value = "Stratos PICO plus" }           # guess
+0c8b = { name = "failure list", cbor = "80" }                                    # guess: empty array
+025a = { name = "night setback", value = 0 }                                     # guess
+0191 = { name = "dynamic valves", value = 0 }                                    # guess
+df04 = { name = "number of radiators", value = 10 }                              # guess
+0bc7 = { name = "number of radiators (legacy)", value = 10 }                     # guess
+df05 = { name = "heated floor area (m2)", value = 100 }                          # guess
+0bc8 = { name = "heated floor area (legacy, m2)", value = 100 }                  # guess
+06f7 = { name = "setpoint scale map", cbor = "a30806 0a06 182806" }            # app: map from basic control mode to scale, 1.0 if absent; 6 (m) is a guess
+0701 = { name = "available data points (capability bits)", value = 0xFFFFFFFF }  # guess: everything
+007a = { name = "setpoint external source", value = 0 }                          # guess
+"0701/1" = { name = "available data points, second word", value = 0xFFFFFFFF }  # guess
+060f = { name = "air venting status", value = 0 }                                # app: an integer; the simulator gives 1 for 10 minutes after 0605 is written
+0605 = { name = "air venting start/stop", value = 0 }                            # app: writes 1 to start and 0 to stop (observed)
+060a = { name = "remaining time (s)", value = 0 }                                # app: a number of seconds, shown as mm:ss; used for venting and restart
+05c9 = { name = "manual restart trigger", value = 0 }                            # app: writes 1 to start and 0 to stop; it stops air venting first (observed)
+05d3 = { name = "manual restart status", value = 0 }                             # app: an integer, polled while the Maintenance screen is open; 1 for 37 s after 05c9 is written
+0c16 = { name = "display language", value = 1 }                                  # app: an integer; the only display setting the app shows for a Pico. Value is a guess
+06e7 = { name = "speed steps (rpm)", cbor = "83 1907d0 190bb8 190fa0" }           # app: a list of three integers for speed I, II and III; values are guesses
+"0079/1b" = { name = "setpoint in speed mode (rpm)", value = 3000 }               # app: in speed mode (CFID 27) the setpoint is read and written with the CFID, and is one of the speed steps
+"029a/19" = { name = "minimum flow, constant temperature", value = 0.3, divisor = 1024, offset = 0x80000000 }  # app: m3/h, indexed by CFID 25
+"029b/19" = { name = "minimum flow enabled, constant temperature", value = 0 }  # app: indexed by CFID 25
+093d = { name = "flow limit 0.1", value = 0.4, divisor = 1024, offset = 0x80000000 }  # app: lower end of the minimum flow slider, guess
+02dc = { name = "thermal disinfection detection", value = 0 }                    # app: on when the value is 1; shown in constant temperature mode
+0d53 = { name = "failure history entries", value = 0 }                           # app: an integer; it then loads the history as a file, which the simulator does not offer
+0a22 = { name = "reset energy meter", value = 0 }                                # app: the Maintenance screen writes 00 here to reset the energy meter
+0f00 = { name = "installer name", value = "Simulated Heating Ltd" }              # app: text. Observed: with an empty string the field kept its loading placeholder and the app read it again and again
+0f01 = { name = "installer phone number", value = "+46 8 000 00 00" }          # app: text; made up
+0b36 = { name = "device UUID", cbor = "90 183f 182a 189c 181e 187b 1844 184d 0a 189e 1861 0c 185d 182b 188a 00 1867" }   # app: a Pico reads it without index as a list of 16 bytes, shown as 8-4-4-4-12 hex digits; the value is made up
+df00 = { name = "number of radiators, minimum", value = 1 }                      # guess
+df01 = { name = "number of radiators, maximum", value = 15 }                     # guess; the app knows 10 or 15
+df02 = { name = "heated floor area, minimum (m2)", value = 10 }                  # guess
+df03 = { name = "heated floor area, maximum (m2)", value = 150 }                 # guess; the app knows 60, 110 or 150
+df06 = { name = "setpoint factor", value = 4096 }                                # app: raw / 4096 x 100 %; 100 % is a guess

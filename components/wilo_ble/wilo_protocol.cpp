@@ -1,5 +1,6 @@
 #include "wilo_protocol.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -10,7 +11,7 @@ std::vector<uint8_t> encode_frame(uint8_t channel, const std::vector<uint8_t> &p
   std::vector<uint8_t> out;
   out.reserve(TRANSPORT_HEADER_LEN + payload.size());
   out.push_back(channel);
-  out.push_back(TRANSPORT_MARKER);
+  out.push_back(SEGMENT_COMPLETE);
   out.push_back(static_cast<uint8_t>(payload.size() & 0xFF));
   out.push_back(static_cast<uint8_t>((payload.size() >> 8) & 0xFF));
   out.insert(out.end(), payload.begin(), payload.end());
@@ -24,30 +25,57 @@ void FrameAssembler::feed(const uint8_t *data, size_t len) {
   this->extract_();
 }
 
+namespace {
+
+bool is_known_channel(uint8_t channel) {
+  return channel == CHANNEL_SESSION || channel == CHANNEL_AUTH || channel == CHANNEL_DATA;
+}
+
+}  // namespace
+
 void FrameAssembler::extract_() {
-  while (this->buf_.size() >= 2) {
-    // Resynchronise on the transport marker if the stream got out of step.
-    if (this->buf_[1] != TRANSPORT_MARKER) {
-      this->buf_.erase(this->buf_.begin());
-      this->discarded_++;
-      continue;
-    }
-    if (this->buf_.size() < TRANSPORT_HEADER_LEN)
-      return;
+  while (this->buf_.size() >= TRANSPORT_HEADER_LEN) {
     size_t len = this->buf_[2] | (static_cast<size_t>(this->buf_[3]) << 8);
-    if (len > MAX_PAYLOAD_LEN) {
+    // Resynchronise if the stream got out of step.
+    if (!is_known_channel(this->buf_[0]) || this->buf_[1] > SEGMENT_COMPLETE || len > MAX_PAYLOAD_LEN) {
       this->buf_.erase(this->buf_.begin());
       this->discarded_++;
       continue;
     }
     if (this->buf_.size() < TRANSPORT_HEADER_LEN + len)
       return;
+    uint8_t segment = this->buf_[1];
     Frame frame;
     frame.channel = this->buf_[0];
     frame.payload.assign(this->buf_.begin() + TRANSPORT_HEADER_LEN,
                          this->buf_.begin() + TRANSPORT_HEADER_LEN + len);
-    this->ready_.push_back(std::move(frame));
     this->buf_.erase(this->buf_.begin(), this->buf_.begin() + TRANSPORT_HEADER_LEN + len);
+    this->handle_segment_(segment, std::move(frame));
+  }
+}
+
+void FrameAssembler::handle_segment_(uint8_t segment, Frame &&frame) {
+  if (segment == SEGMENT_COMPLETE) {
+    this->ready_.push_back(std::move(frame));
+    return;
+  }
+  if (segment == SEGMENT_FIRST) {
+    this->partial_ = std::move(frame);
+    this->partial_active_ = true;
+    return;
+  }
+  if (!this->partial_active_ || this->partial_.channel != frame.channel ||
+      this->partial_.payload.size() + frame.payload.size() > MAX_MESSAGE_LEN) {
+    // A continuation without its start cannot be used.
+    this->partial_active_ = false;
+    this->discarded_ += TRANSPORT_HEADER_LEN + frame.payload.size();
+    return;
+  }
+  this->partial_.payload.insert(this->partial_.payload.end(), frame.payload.begin(), frame.payload.end());
+  if (segment == SEGMENT_LAST) {
+    this->ready_.push_back(std::move(this->partial_));
+    this->partial_ = Frame{};
+    this->partial_active_ = false;
   }
 }
 
@@ -62,6 +90,8 @@ bool FrameAssembler::pop(Frame &out) {
 void FrameAssembler::reset() {
   this->buf_.clear();
   this->ready_.clear();
+  this->partial_ = Frame{};
+  this->partial_active_ = false;
   this->discarded_ = 0;
 }
 
@@ -77,34 +107,125 @@ std::vector<uint8_t> encode_pin(uint16_t pin) {
   return encode_frame(CHANNEL_AUTH, {0x03, static_cast<uint8_t>(pin & 0xFF), static_cast<uint8_t>(pin >> 8)});
 }
 
-bool is_pin_ack(const Frame &frame) {
-  return frame.channel == CHANNEL_AUTH && !frame.payload.empty() && frame.payload[0] == 0x04;
+AuthState parse_auth_state(const Frame &frame) {
+  if (frame.channel != CHANNEL_AUTH || frame.payload.empty())
+    return AuthState::UNKNOWN;
+  switch (frame.payload[0]) {
+    case 0x02:
+      return AuthState::PIN_NEEDED;
+    case 0x04:
+      return AuthState::ACCEPTED;
+    case 0x05:
+      return AuthState::REJECTED;
+    case 0x06:
+      return AuthState::BLOCKED;
+    default:
+      return AuthState::UNKNOWN;
+  }
 }
 
-std::vector<uint8_t> encode_read_request(uint16_t seq, uint16_t pid, uint32_t node_id) {
-  static const char HEX[] = "0123456789abcdef";
-  std::vector<uint8_t> p;
-  p.reserve(23);
-  p.push_back(0x42);
-  p.push_back(0x01);
-  p.push_back(static_cast<uint8_t>(seq >> 8));
-  p.push_back(static_cast<uint8_t>(seq & 0xFF));
-  p.push_back(static_cast<uint8_t>(pid >> 8));
-  p.push_back(static_cast<uint8_t>(pid & 0xFF));
-  p.push_back(0xB4);
-  for (int shift = 12; shift >= 0; shift -= 4)
-    p.push_back(static_cast<uint8_t>(HEX[(pid >> shift) & 0x0F]));
-  p.push_back(0x11);
-  for (int shift = 24; shift >= 0; shift -= 8)
-    p.push_back(static_cast<uint8_t>((node_id >> shift) & 0xFF));
-  p.push_back(0x13);
-  p.push_back(0x21);
-  p.push_back(0x00);
-  p.push_back(0xFF);
-  p.push_back(0x19);  // CBOR unsigned integer, 16-bit argument
-  p.push_back(static_cast<uint8_t>(pid >> 8));
-  p.push_back(static_cast<uint8_t>(pid & 0xFF));
-  return encode_frame(CHANNEL_DATA, p);
+namespace {
+
+/// Shortest CBOR encoding of an unsigned integer.
+void append_cbor_unsigned(std::vector<uint8_t> &out, uint32_t value) {
+  if (value < 24) {
+    out.push_back(static_cast<uint8_t>(value));
+  } else if (value <= 0xFF) {
+    out.insert(out.end(), {0x18, static_cast<uint8_t>(value)});
+  } else if (value <= 0xFFFF) {
+    out.insert(out.end(), {0x19, static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)});
+  } else {
+    out.insert(out.end(), {0x1A, static_cast<uint8_t>(value >> 24), static_cast<uint8_t>(value >> 16),
+                           static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)});
+  }
+}
+
+/// CoAP message up to the payload marker. Reads and writes differ only in the method code.
+std::vector<uint8_t> coap_request_head(uint8_t method, uint16_t seq, Key key) {
+  // Same bytes as Wilo-Assistant 4.16: the ID as token and as the path in uppercase hex.
+  // An index follows the ID in the token (one byte up to 255, else two) and is sent as a
+  // second path segment "i" + uppercase hex without padding (static analysis).
+  static const char HEX[] = "0123456789ABCDEF";
+  const uint16_t pid = key_pid(key);
+  const uint8_t pid_hi = static_cast<uint8_t>(pid >> 8);
+  const uint8_t pid_lo = static_cast<uint8_t>(pid & 0xFF);
+  const bool indexed = key_has_index(key);
+  const uint16_t index = key_index(key);
+  const uint8_t index_len = !indexed ? 0 : (index <= 0xFF ? 1 : 2);
+  std::vector<uint8_t> out = {
+      static_cast<uint8_t>(0x42 + index_len),  // version 1, confirmable, token length
+      method,
+      static_cast<uint8_t>(seq >> 8),
+      static_cast<uint8_t>(seq & 0xFF),
+      pid_hi,
+      pid_lo,
+  };
+  if (index_len == 2)
+    out.push_back(static_cast<uint8_t>(index >> 8));
+  if (index_len > 0)
+    out.push_back(static_cast<uint8_t>(index & 0xFF));
+  out.insert(out.end(), {
+                            0xB4,  // Uri-Path, 4 characters
+                            static_cast<uint8_t>(HEX[pid_hi >> 4]),
+                            static_cast<uint8_t>(HEX[pid_hi & 0x0F]),
+                            static_cast<uint8_t>(HEX[pid_lo >> 4]),
+                            static_cast<uint8_t>(HEX[pid_lo & 0x0F]),
+                        });
+  if (indexed) {
+    std::string segment = "i";
+    bool started = false;
+    for (int shift = 12; shift >= 0; shift -= 4) {
+      uint8_t digit = (index >> shift) & 0x0F;
+      if (digit != 0 || started || shift == 0) {
+        segment.push_back(HEX[digit]);
+        started = true;
+      }
+    }
+    out.push_back(static_cast<uint8_t>(segment.size()));  // Uri-Path again: option delta 0
+    out.insert(out.end(), segment.begin(), segment.end());
+  }
+  out.insert(out.end(), {
+                            0x11, 0x3C,              // Content-Format: CBOR
+                            0xE1, 0x06, 0xE7, 0x13,  // option 2048, vendor-specific
+                            0x21, 0x00,              // option 2050, vendor-specific
+                            0xFF,                    // payload marker
+                        });
+  return out;
+}
+
+constexpr uint8_t COAP_GET = 0x01;
+constexpr uint8_t COAP_PUT = 0x03;
+
+}  // namespace
+
+std::vector<uint8_t> encode_read_request(uint16_t seq, Key key) {
+  // The payload of a read is the ID again, as the shortest CBOR integer.
+  std::vector<uint8_t> payload = coap_request_head(COAP_GET, seq, key);
+  append_cbor_unsigned(payload, key_pid(key));
+  return encode_frame(CHANNEL_DATA, payload);
+}
+
+std::vector<uint8_t> encode_write_request(uint16_t seq, Key key, uint32_t value) {
+  std::vector<uint8_t> payload = coap_request_head(COAP_PUT, seq, key);
+  append_cbor_unsigned(payload, value);
+  return encode_frame(CHANNEL_DATA, payload);
+}
+
+std::vector<uint8_t> encode_multi_read_request(uint16_t seq, const std::vector<uint16_t> &pids) {
+  std::vector<uint8_t> payload = coap_request_head(COAP_PUT, seq, make_key(PID_MULTI_READ));
+  size_t count = std::min(pids.size(), MAX_MULTI_READ);
+  payload.push_back(static_cast<uint8_t>(0x80 | count));  // array; MAX_MULTI_READ < 24
+  for (size_t k = 0; k < count; k++)
+    append_cbor_unsigned(payload, pids[k]);
+  return encode_frame(CHANNEL_DATA, payload);
+}
+
+double Value::lookup(int64_t key) const {
+  for (const auto &entry : this->entries) {
+    if (entry.first == key)
+      return entry.second;
+  }
+  return std::numeric_limits<double>::quiet_NaN();
 }
 
 bool Value::is_numeric() const {
@@ -267,16 +388,31 @@ size_t decode_item(const uint8_t *data, size_t len, Value &out, int depth) {
       return pos + static_cast<size_t>(arg);
     case 4:
     case 5: {
+      // Each item takes at least one byte, which bounds the count before anything is stored.
       uint64_t items = major == 5 ? arg * 2 : arg;
+      if (items > len - pos)
+        return 0;
+      Value result;
+      result.type = major == 5 ? ValueType::MAP : ValueType::ARRAY;
+      int64_t map_key = 0;
+      bool key_usable = false;
       for (uint64_t k = 0; k < items; k++) {
-        Value skipped;
-        size_t n = decode_item(data + pos, len - pos, skipped, depth + 1);
+        Value item;
+        size_t n = decode_item(data + pos, len - pos, item, depth + 1);
         if (n == 0)
           return 0;
         pos += n;
+        double number = item.is_numeric() ? item.as_double() : std::numeric_limits<double>::quiet_NaN();
+        if (major == 4) {
+          result.items.push_back(number);
+        } else if (k % 2 == 0) {
+          key_usable = item.type == ValueType::UNSIGNED || item.type == ValueType::NEGATIVE;
+          map_key = item.type == ValueType::UNSIGNED ? static_cast<int64_t>(item.u) : item.i;
+        } else if (key_usable) {
+          result.entries.emplace_back(map_key, number);
+        }
       }
-      out = Value{};
-      out.type = ValueType::OTHER;
+      out = std::move(result);
       return pos;
     }
     case 6: {  // semantic tag: the tagged item is the value
@@ -292,22 +428,143 @@ size_t decode_item(const uint8_t *data, size_t len, Value &out, int depth) {
 
 size_t decode_cbor(const uint8_t *data, size_t len, Value &out) { return decode_item(data, len, out, 0); }
 
-bool parse_read_response(const std::vector<uint8_t> &payload, ReadResponse &out) {
-  // 62 45 <seq BE16> <pid BE16> c1 <node id x4> <x> 21 <y> ff <CBOR value>
-  constexpr size_t FIXED_HEADER = 11;
-  if (payload.size() < FIXED_HEADER + 5)
+bool decode_multi_read(const std::vector<uint8_t> &body, std::vector<std::pair<uint16_t, Value>> &out) {
+  out.clear();
+  if (body.empty() || (body[0] >> 5) != 5)
     return false;
-  if (payload[0] != 0x62 || payload[1] != 0x45)
+  uint64_t count;
+  int used = read_argument(body.data() + 1, body.size() - 1, body[0] & 0x1F, count);
+  if (used < 0)
     return false;
-  out.seq = static_cast<uint16_t>((payload[2] << 8) | payload[3]);
-  out.pid = static_cast<uint16_t>((payload[4] << 8) | payload[5]);
-  for (size_t i = FIXED_HEADER; i + 4 < payload.size(); i++) {
-    if (payload[i + 1] == 0x21 && payload[i + 3] == 0xFF) {
-      size_t start = i + 4;
-      return decode_cbor(payload.data() + start, payload.size() - start, out.value) > 0;
-    }
+  size_t pos = 1 + static_cast<size_t>(used);
+  // Each entry takes at least two bytes, which bounds the count before anything is stored.
+  if (count > (body.size() - pos) / 2)
+    return false;
+  for (uint64_t k = 0; k < count; k++) {
+    Value key, value;
+    size_t n = decode_item(body.data() + pos, body.size() - pos, key, 1);
+    if (n == 0)
+      return false;
+    pos += n;
+    n = decode_item(body.data() + pos, body.size() - pos, value, 1);
+    if (n == 0 || key.type != ValueType::UNSIGNED || key.u > 0xFFFF)
+      return false;
+    pos += n;
+    out.emplace_back(static_cast<uint16_t>(key.u), std::move(value));
   }
-  return false;
+  return true;
+}
+
+double scale_value(const Value &value, const Scaling &scaling) {
+  if (value.type != ValueType::UNSIGNED)
+    return value.as_double() / scaling.divisor;
+  if (value.u == VALUE_NOT_AVAILABLE)
+    return std::numeric_limits<double>::quiet_NaN();
+  uint64_t raw = value.u & scaling.mask;
+  double number = scaling.signed_16 ? static_cast<double>(static_cast<int16_t>(raw & 0xFFFF))
+                                    : static_cast<double>(raw) - static_cast<double>(scaling.offset);
+  return number / scaling.divisor;
+}
+
+namespace {
+
+// Reads an option delta or length nibble and its extension bytes (RFC 7252, section 3.1).
+bool read_option_field(const std::vector<uint8_t> &data, size_t &pos, uint8_t nibble, size_t &out) {
+  if (nibble < 13) {
+    out = nibble;
+    return true;
+  }
+  size_t extra = nibble == 13 ? 1 : 2;
+  if (nibble == 15 || data.size() - pos < extra)
+    return false;
+  out = nibble == 13 ? data[pos] + 13u : ((static_cast<size_t>(data[pos]) << 8) | data[pos + 1]) + 269u;
+  pos += extra;
+  return true;
+}
+
+// Advances past the options. Returns false if they are malformed.
+bool skip_options(const std::vector<uint8_t> &data, size_t &pos) {
+  while (pos < data.size() && data[pos] != 0xFF) {
+    uint8_t head = data[pos++];
+    size_t delta, length;
+    if (!read_option_field(data, pos, head >> 4, delta) || !read_option_field(data, pos, head & 0x0F, length))
+      return false;
+    if (length > data.size() - pos)
+      return false;
+    pos += length;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool parse_response(const std::vector<uint8_t> &payload, Response &out) {
+  constexpr size_t COAP_HEADER_LEN = 4;
+  if (payload.size() < COAP_HEADER_LEN || (payload[0] >> 6) != 1)
+    return false;
+  size_t token_len = payload[0] & 0x0F;
+  if (token_len > 8 || payload.size() < COAP_HEADER_LEN + token_len)
+    return false;
+  uint8_t code = payload[1];
+  if (code != COAP_EMPTY && (code >> 5) < 2)
+    return false;  // a request
+
+  out = Response{};
+  out.type = static_cast<CoapType>((payload[0] >> 4) & 0x03);
+  out.code = code;
+  out.seq = static_cast<uint16_t>((payload[2] << 8) | payload[3]);
+  if (token_len >= 2) {
+    out.has_pid = true;
+    out.pid = static_cast<uint16_t>((payload[4] << 8) | payload[5]);
+  }
+  if (token_len == 3 || token_len == 4) {
+    out.has_index = true;
+    out.index = token_len == 3 ? payload[6] : static_cast<uint16_t>((payload[6] << 8) | payload[7]);
+  }
+
+  size_t pos = COAP_HEADER_LEN + token_len;
+  if (!skip_options(payload, pos))
+    return false;
+  if (pos < payload.size())
+    out.body.assign(payload.begin() + pos + 1, payload.end());  // after the payload marker
+  if (!out.is_content())
+    return true;
+  return !out.body.empty() && decode_cbor(out.body.data(), out.body.size(), out.value) > 0;
+}
+
+uint32_t unscale_value(double value, const Scaling &scaling) {
+  double raw = std::round(value * scaling.divisor) + scaling.offset;
+  if (!(raw >= scaling.offset))  // also catches NAN
+    return scaling.offset;
+  if (raw >= 4294967295.0)
+    return 0xFFFFFFFF;
+  return static_cast<uint32_t>(raw);
+}
+
+bool is_on(const Value &value, uint8_t on_value) {
+  return value.type == ValueType::UNSIGNED && (value.u & 0xFF) == on_value;
+}
+
+std::string coap_code_to_string(uint8_t code) {
+  std::string s = std::to_string(code >> 5) + ".";
+  uint8_t detail = code & 0x1F;
+  if (detail < 10)
+    s += "0";
+  return s + std::to_string(detail);
+}
+
+std::string format_software_version(uint64_t raw) {
+  std::string digits = std::to_string(raw);
+  if (digits.size() % 2 != 0)
+    digits.insert(digits.begin(), '0');
+  // A dot after every pair of digits except the last.
+  std::string out;
+  for (size_t k = 0; k < digits.size(); k += 2) {
+    if (k)
+      out.push_back('.');
+    out.append(digits, k, 2);
+  }
+  return out;
 }
 
 std::string to_hex(const uint8_t *data, size_t len) {
