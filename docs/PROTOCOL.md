@@ -76,7 +76,11 @@ The app does this (static analysis):
 2. Write `18` (24 credits) to `0005`, then request a high connection priority and an MTU of 512.
 3. Write `00` and then `18` to `0005`.
 4. Send the session handshake on `0002`.
-5. After every notification on `0003`, write `18` to `0005` again.
+5. After every notification on any of the four characteristics, write `18` to `0005` again. The component does this for `0003` only, which carries all answers.
+
+Credits also count the other way: the app holds its CoAP requests back while the last value received on `0004` is zero. It replaces the stored value with each notification and does not count down for CoAP requests. It starts sending without having received a value after the PIN was accepted (observed with the simulator, which reports `18` once, before the PIN). The component ignores `0004`. *Not verified:* whether a module ever reports zero.
+
+On Android the app connects directly over LE, requests the MTU and enables notifications. Neither its Dart nor its Java code starts pairing (static analysis: no `createBond` call). If the module needs encryption, Android pairs by itself when an access is refused.
 
 A credit allows the module to send one notification. A client that never grants credits will probably get no answers, or stop getting them after a while. The app uses `ff` on `0005` to switch the flow control mode for firmware updates; the component never sends it.
 
@@ -101,7 +105,7 @@ A long message is split into segments, each with its own header. The receiver jo
 
 ## Handshake
 
-Four request/response exchanges. The component waits for each answer. The app sends all four without waiting.
+Four request/response exchanges. The component waits for each answer. The app sends all four without waiting, reads only the state on channel `0x05` and ignores the session replies. If the module leaves out a session reply, or sends its state early, the app continues but the component times out.
 
 | # | Central → pump | Pump → central (observed) |
 |---|---|---|
@@ -420,7 +424,7 @@ A write is a PUT (`42 03`) with the same token, path and options as a read; only
 1f 03 15 00  42 03 02a3 025a  b4 "025A"  11 3c  e1 06 e7 13  21 00  ff  01
 ```
 
-The component sends writes byte for byte like this. It sends one request at a time, puts writes ahead of polling reads and reads the value back after 2.04, as the app does. A write that is refused or not answered is not repeated, because the pump may have applied it. It offers these writes:
+The component sends writes byte for byte like this. It reads the value back after 2.04, as the app does. It sends one request at a time and puts writes ahead of polling reads; the app instead sends one queued request every 50 ms without waiting for answers. A write that is refused or not answered is not repeated, because the pump may have applied it. It offers these writes:
 
 | Entity | ID | Value | Source |
 |---|---|---|---|
