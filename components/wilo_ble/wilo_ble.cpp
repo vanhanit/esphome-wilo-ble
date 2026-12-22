@@ -184,10 +184,9 @@ void WiloBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
     case ESP_GATTC_CLOSE_EVT:
       this->clear_handles_();
       this->node_state = espbt::ClientState::IDLE;
-      if (this->session_.state() != SessionState::DISCONNECTED) {
+      if (this->session_.state() != SessionState::DISCONNECTED)
         ESP_LOGW(TAG, "Disconnected");
-        this->session_.on_disconnected();
-      }
+      this->session_.on_disconnected();
       break;
 
     case ESP_GATTC_SEARCH_CMPL_EVT: {
@@ -213,11 +212,13 @@ void WiloBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
         ESP_LOGW(TAG, "No credit characteristic; continuing without flow control");
       }
 
+      auto *module_credit_chr =
+          this->parent()->get_characteristic(service, espbt::ESPBTUUID::from_raw(CREDITS_FROM_MODULE_CHAR_UUID));
+      this->module_credit_handle_ = module_credit_chr != nullptr ? module_credit_chr->handle : 0;
+
       // The app subscribes to all four; keep its order.
       this->subscriptions_.clear();
-      for (auto *chr : {notify_chr, write_chr, credit_chr,
-                        this->parent()->get_characteristic(
-                            service, espbt::ESPBTUUID::from_raw(CREDITS_FROM_MODULE_CHAR_UUID))}) {
+      for (auto *chr : {notify_chr, write_chr, credit_chr, module_credit_chr}) {
         if (chr == nullptr)
           continue;
         if (chr->properties & ESP_GATT_CHAR_PROP_BIT_NOTIFY) {
@@ -276,6 +277,8 @@ void WiloBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       if (param->notify.handle != this->notify_handle_) {
         ESP_LOGV(TAG, "Handle 0x%02x: %s", param->notify.handle,
                  protocol::to_hex(param->notify.value, param->notify.value_len).c_str());
+        if (param->notify.handle == this->module_credit_handle_ && param->notify.value_len > 0)
+          this->session_.on_module_credits(param->notify.value[0], millis());
         break;
       }
       // Grant credits first, so they are on their way before the next request is.
@@ -402,6 +405,7 @@ void WiloBle::clear_handles_() {
   this->write_handle_ = 0;
   this->notify_handle_ = 0;
   this->credit_handle_ = 0;
+  this->module_credit_handle_ = 0;
   this->subscriptions_.clear();
   this->setup_step_ = SetupStep::NONE;
   this->auth_req_ = ESP_GATT_AUTH_REQ_NONE;

@@ -60,6 +60,9 @@ class Session {
   void on_disconnected();
   /// Raw bytes from the notify characteristic.
   void on_data(const uint8_t *data, size_t len, uint32_t now);
+  /// How many frames the module can take now, from the credit characteristic. Requests wait while
+  /// it is zero, as in the app; if it stays zero the session fails.
+  void on_module_credits(uint8_t credits, uint32_t now);
   /// PIN read from the pump display. Accepted only while waiting for it.
   bool submit_pin(uint32_t pin, uint32_t now);
   /// Queue a read of a parameter. Duplicates of a queued or running read are ignored.
@@ -167,6 +170,9 @@ class Session {
   protocol::Key in_flight_key_{0};
   uint16_t seq_{0};
   uint8_t consecutive_timeouts_{0};
+  bool module_busy_{false};
+  /// A request is waiting for the module; it may take until deadline_.
+  bool holding_{false};
   size_t batch_size_{protocol::MAX_MULTI_READ};
   uint8_t batch_good_{1};
   uint8_t batch_bad_{protocol::MAX_MULTI_READ + 1};
