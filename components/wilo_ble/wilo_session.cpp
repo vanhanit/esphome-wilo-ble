@@ -61,6 +61,7 @@ void Session::on_connected(uint32_t now) {
   this->failure_reason_.clear();
   this->failure_kind_ = FailureKind::NONE;
   this->pin_refused_ = false;
+  this->heard_ = false;
   this->set_state_(SessionState::HANDSHAKE);
   this->deadline_ = now + this->config_.handshake_timeout_ms;
   // All at once, like the app: only the authentication state matters, and the module may answer
@@ -81,6 +82,7 @@ void Session::on_disconnected() {
 }
 
 void Session::on_data(const uint8_t *data, size_t len, uint32_t now) {
+  this->heard_ = true;
   this->assembler_.feed(data, len);
   Frame frame;
   while (this->assembler_.pop(frame)) {

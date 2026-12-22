@@ -26,6 +26,9 @@ static const uint8_t CREDITS = 24;
 // Written to the credit characteristic before the handshake, in the order the app uses.
 static const uint8_t SETUP_CREDITS[] = {CREDITS, 0, CREDITS};
 
+// The longest request is 94 bytes, and a write adds 3 bytes to it.
+static const int MIN_MTU = 97;
+
 // Covers subscribing, pairing and the first credits. BLE pairing itself times out after 30 s.
 static const uint32_t SETUP_TIMEOUT_MS = 35000;
 
@@ -194,6 +197,12 @@ void WiloBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       this->session_.on_disconnected();
       break;
 
+    case ESP_GATTC_CFG_MTU_EVT:
+      if (param->cfg_mtu.conn_id == this->parent()->get_conn_id() && param->cfg_mtu.status == ESP_GATT_OK &&
+          param->cfg_mtu.mtu < MIN_MTU)
+        ESP_LOGW(TAG, "The module only allows an MTU of %d; requests may not reach it", param->cfg_mtu.mtu);
+      break;
+
     case ESP_GATTC_SEARCH_CMPL_EVT: {
       auto service = espbt::ESPBTUUID::from_raw(SERVICE_UUID);
       auto *write_chr = this->parent()->get_characteristic(service, espbt::ESPBTUUID::from_raw(WRITE_CHAR_UUID));
@@ -236,6 +245,11 @@ void WiloBle::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
         this->stop_reason_ = "Data characteristic cannot notify";
         this->stop();
         break;
+      }
+      if (this->encrypt_next_) {
+        ESP_LOGI(TAG, "The module did not answer on an open link; trying an encrypted one");
+        this->auth_req_ = ESP_GATT_AUTH_REQ_NO_MITM;
+        this->encrypt_next_ = false;
       }
       this->setup_step_ = SetupStep::SUBSCRIBE;
       this->setup_index_ = 0;
@@ -403,6 +417,7 @@ void WiloBle::begin_session_() {
   ESP_LOGD(TAG, "Connection set up, %s",
            this->auth_req_ == ESP_GATT_AUTH_REQ_NONE ? "not encrypted" : "encrypted");
   this->pairing_failed_ = false;
+  this->setup_done_ = true;
   this->session_.on_connected(millis());
 }
 
@@ -413,6 +428,7 @@ void WiloBle::clear_handles_() {
   this->module_credit_handle_ = 0;
   this->subscriptions_.clear();
   this->setup_step_ = SetupStep::NONE;
+  this->setup_done_ = false;
   this->auth_req_ = ESP_GATT_AUTH_REQ_NONE;
   this->stored_pin_sent_ = false;
 }
@@ -423,7 +439,7 @@ bool WiloBle::write_frame_(const std::vector<uint8_t> &frame) {
   std::vector<uint8_t> data(frame);  // the ESP-IDF API takes a non-const pointer
   auto status = esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(),
                                          this->write_handle_, data.size(), data.data(), this->write_type_,
-                                         ESP_GATT_AUTH_REQ_NONE);
+                                         this->auth_req_);
   if (status != ESP_OK) {
     ESP_LOGW(TAG, "Write failed, status=%d", status);
     return false;
@@ -483,6 +499,8 @@ void WiloBle::on_failure_(FailureKind kind, const std::string &reason) {
     this->stored_pin_.on_refused();
     this->save_stored_pin_();
   }
+  // A write without response is dropped silently when it needs encryption, so silence is the only sign.
+  this->encrypt_next_ = this->setup_done_ && !this->session_.heard() && this->auth_req_ == ESP_GATT_AUTH_REQ_NONE;
   // A missed or wrong PIN needs the user; never loop on new PIN prompts.
   bool needs_user = kind == FailureKind::PIN && !this->stored_pin_.may_send();
   this->failed_attempts_++;

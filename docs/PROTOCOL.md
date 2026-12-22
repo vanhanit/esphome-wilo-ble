@@ -84,7 +84,7 @@ On Android the app connects directly over LE, requests the MTU and enables notif
 
 A credit allows the module to send one notification. A client that never grants credits will probably get no answers, or stop getting them after a while. The app uses `ff` on `0005` to switch the flow control mode for firmware updates; the component never sends it.
 
-*Assumption:* `0005` may answer with "insufficient authentication/encryption". The component then pairs ("Just Works") and repeats the write. The ESP stores the bond in flash, so it survives a reboot.
+*Assumption:* `0005` may answer with "insufficient authentication/encryption". The component then pairs ("Just Works") and repeats the write. If `0002` needs encryption, the module drops the component's writes without an error, because they ask for no response. When a module takes the subscriptions and credits but never answers, the component therefore pairs on the next attempt. The ESP stores the bond in flash, so it survives a reboot.
 
 ## Transport frame
 
