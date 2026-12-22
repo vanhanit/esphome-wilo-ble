@@ -44,8 +44,6 @@ inline void invalidate_select(select::Select *select) {
 #endif
 
 /// Data points shared by several entities.
-static constexpr uint16_t PID_BASIC_MODE = 0x0001;
-static constexpr uint16_t PID_INSTALLATION = 0x0BC6;
 static constexpr uint16_t PID_SETPOINT = 0x0079;
 static constexpr uint16_t PID_SETPOINT_MIN = 0x06F5;
 static constexpr uint16_t PID_SETPOINT_MAX = 0x06F6;
