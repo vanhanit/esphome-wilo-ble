@@ -293,26 +293,24 @@ void test_write_stays_ahead_of_retried_reads() {
   CHECK_BYTES(h.sent.back(), encode_write_request(2, 0x0669, 1));
 }
 
-void test_handshake_sends_steps_in_order() {
+void test_handshake_sends_all_steps_at_once() {
   Harness h;
   h.session.on_connected(h.now);
   CHECK(h.session.state() == SessionState::HANDSHAKE);
-  CHECK(h.sent.size() == 1);
+  CHECK(h.sent.size() == HANDSHAKE_STEPS);
   CHECK_BYTES(h.sent[0], hex("01 03 01 00 01"));
-
-  // A frame on another channel does not advance the handshake.
-  h.receive(hex("05 03 02 00 02 05"));
-  CHECK(h.sent.size() == 1);
-
+  CHECK_BYTES(h.sent[1], hex("01 03 01 00 03"));
+  CHECK_BYTES(h.sent[2], hex("01 03 01 00 05"));
+  CHECK_BYTES(h.sent[3], hex("05 03 01 00 01"));
+  // Session answers and unknown authentication states do not finish the handshake.
   h.receive(hex("01 03 03 00 02 b4 00"));
-  CHECK_BYTES(h.sent.back(), hex("01 03 01 00 03"));
-  h.receive(hex("01 03 03 00 04 00 00"));
-  CHECK_BYTES(h.sent.back(), hex("01 03 01 00 05"));
-  h.receive(hex("01 03 02 00 06 13"));
-  CHECK_BYTES(h.sent.back(), hex("05 03 01 00 01"));
+  h.receive(hex("05 03 01 00 03"));
+  CHECK(h.session.state() == SessionState::HANDSHAKE);
   h.receive(hex("05 03 02 00 02 05"));
-  CHECK(h.sent.size() == 4);
   CHECK(h.session.state() == SessionState::WAITING_FOR_PIN);
+  // Late session answers change nothing.
+  h.receive(hex("01 03 02 00 06 13"));
+  CHECK(h.session.state() == SessionState::WAITING_FOR_PIN && h.sent.size() == HANDSHAKE_STEPS);
 }
 
 void test_pin_flow() {
@@ -334,7 +332,7 @@ void test_pin_only_accepted_while_waiting() {
   CHECK(!h.session.submit_pin(1234, h.now));  // not connected
   h.session.on_connected(h.now);
   CHECK(!h.session.submit_pin(1234, h.now));  // handshake not finished
-  CHECK(h.sent.size() == 1);
+  CHECK(h.sent.size() == HANDSHAKE_STEPS);
 }
 
 void test_reads_one_at_a_time() {
@@ -637,17 +635,17 @@ void test_trace_reports_both_directions() {
   h.session.on_trace = [&](bool tx, uint8_t channel, const Bytes &) { trace.emplace_back(tx, channel); };
   h.session.on_connected(h.now);
   h.receive(hex("01 03 03 00 02 b4 00"));
-  CHECK(trace.size() == 3);
+  CHECK(trace.size() == HANDSHAKE_STEPS + 1);
   CHECK(trace[0].first && trace[0].second == CHANNEL_SESSION);
-  CHECK(!trace[1].first && trace[1].second == CHANNEL_SESSION);
-  CHECK(trace[2].first);
+  CHECK(trace[3].first && trace[3].second == CHANNEL_AUTH);
+  CHECK(!trace[4].first && trace[4].second == CHANNEL_SESSION);
 }
 
 }  // namespace
 
 int main() {
   const TestCase tests[] = {
-      {"handshake_sends_steps_in_order", test_handshake_sends_steps_in_order},
+      {"handshake_sends_all_steps_at_once", test_handshake_sends_all_steps_at_once},
       {"pin_flow", test_pin_flow},
       {"pin_only_accepted_while_waiting", test_pin_only_accepted_while_waiting},
       {"reads_one_at_a_time", test_reads_one_at_a_time},

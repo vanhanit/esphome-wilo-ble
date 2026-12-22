@@ -123,7 +123,6 @@ class Session {
   bool handle_auth_(const protocol::Frame &frame, uint32_t now);
   void become_ready_(uint32_t now);
   bool transmit_(const std::vector<uint8_t> &frame);
-  void send_handshake_step_(uint32_t now);
   void handle_frame_(const protocol::Frame &frame, uint32_t now);
   void send_next_request_(uint32_t now);
   static bool expired_(uint32_t now, uint32_t deadline) { return static_cast<int32_t>(now - deadline) >= 0; }
@@ -135,7 +134,6 @@ class Session {
   std::string failure_reason_;
   FailureKind failure_kind_{FailureKind::NONE};
   bool pin_refused_{false};
-  size_t handshake_step_{0};
   uint32_t deadline_{0};
 
   struct Request {
