@@ -728,6 +728,8 @@ void WiloBle::publish_unavailable_() {
   for (auto &entry : this->sensors_)
     entry.sensor->publish_state(NAN);
 #endif
+  for (auto &listener : this->unavailable_listeners_)
+    listener();
 }
 
 }  // namespace esphome::wilo_ble

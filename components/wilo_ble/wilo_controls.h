@@ -18,6 +18,7 @@
 #endif
 #ifdef USE_SELECT
 #include "esphome/components/select/select.h"
+#include "esphome/core/controller_registry.h"
 #endif
 #ifdef USE_BUTTON
 #include "esphome/components/button/button.h"
@@ -31,6 +32,16 @@
 #include <vector>
 
 namespace esphome::wilo_ble {
+
+#ifdef USE_SELECT
+/// A select has no value for "unknown": drop the state and tell the clients.
+inline void invalidate_select(select::Select *select) {
+  select->set_has_state(false);
+#if defined(USE_CONTROLLER_REGISTRY)
+  ControllerRegistry::notify_select_update(select);
+#endif
+}
+#endif
 
 /// Data points shared by several entities.
 static constexpr uint16_t PID_BASIC_MODE = 0x0001;
@@ -58,6 +69,7 @@ class WiloNumber : public number::Number, public Parented<WiloBle> {
       if (!std::isnan(scaled))
         this->publish_state(static_cast<float>(scaled));
     });
+    this->parent_->add_unavailable_listener([this]() { this->publish_state(NAN); });
   }
 
   void set_limit_keys(protocol::Key min_key, protocol::Key max_key) {
@@ -180,6 +192,11 @@ class WiloSetpointNumber : public number::Number, public Parented<WiloBle> {
         this->raw_ = static_cast<double>(value.u);
         this->update_();
       }
+    });
+    this->parent_->add_unavailable_listener([this]() {
+      this->mode_ = -1;
+      this->raw_ = NAN;
+      this->publish_state(NAN);
     });
   }
 
@@ -305,6 +322,10 @@ class WiloControlModeSelect : public select::Select, public Parented<WiloBle> {
       this->installation_ = value.type == protocol::ValueType::UNSIGNED ? static_cast<int64_t>(value.u) : -1;
       this->publish_mode_();
     });
+    this->parent_->add_unavailable_listener([this]() {
+      this->basic_mode_ = this->installation_ = -1;
+      invalidate_select(this);
+    });
   }
 
  protected:
@@ -353,6 +374,10 @@ class WiloSpeedStepSelect : public select::Select, public Parented<WiloBle> {
         this->setpoint_ = static_cast<double>(value.u);
         this->publish_step_();
       }
+    });
+    this->parent_->add_unavailable_listener([this]() {
+      this->setpoint_ = NAN;
+      invalidate_select(this);
     });
   }
 
@@ -405,6 +430,7 @@ class WiloBinarySensor : public binary_sensor::BinarySensor, public Parented<Wil
       if (value.type == protocol::ValueType::UNSIGNED)
         this->publish_state(protocol::is_on(value, this->on_value_));
     }, Poll::LIVE);
+    this->parent_->add_unavailable_listener([this]() { this->invalidate_state(); });
   }
 
  protected:
