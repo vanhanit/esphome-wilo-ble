@@ -10,11 +10,12 @@ from bumble.device import Connection, Device, DeviceConfiguration
 from bumble.gatt import Characteristic, CharacteristicValue, Service
 from bumble.hci import Address
 
-from .module import CREDITS, PinPolicy, Report, Session
+from .module import CREDITS, Faults, PinPolicy, Report, Session
 from .pump import Pump
 
 # The app only lists devices with this company ID in their manufacturer data.
 COMPANY_ID = 0x018C
+PAUSE_SECONDS = 2.0
 
 
 def wilo_uuid(number: int) -> UUID:
@@ -44,10 +45,12 @@ class Simulator:
         log: Callable[[str], None],
         use_credits: bool = True,
         require_encryption: bool = False,
-        max_multi_read: int | None = None,
+        faults: Faults | None = None,
+        encrypt_data: bool = False,
     ) -> None:
         self.pump, self.pin, self.log = pump, pin, log
-        self.max_multi_read = max_multi_read
+        self.faults = faults or Faults()
+        self.encrypt_data = encrypt_data
         self.use_credits = use_credits
         self.require_encryption = require_encryption
         self.report = Report()
@@ -59,12 +62,11 @@ class Simulator:
 
     def _service(self) -> list[Service]:
         c = Characteristic
-        writable = c.Permissions.WRITEABLE
-        protected = c.Permissions.WRITE_REQUIRES_ENCRYPTION if self.require_encryption else writable
+        writable, encrypted = c.Permissions.WRITEABLE, c.Permissions.WRITE_REQUIRES_ENCRYPTION
         self.to_module = c(
             wilo_uuid(2),
             c.Properties.WRITE | c.Properties.WRITE_WITHOUT_RESPONSE | c.Properties.NOTIFY,
-            writable,
+            encrypted if self.encrypt_data else writable,
             CharacteristicValue(write=self._on_data),
         )
         self.from_module = c(wilo_uuid(3), c.Properties.NOTIFY, c.Permissions.READABLE, b"")
@@ -72,7 +74,7 @@ class Simulator:
         self.credits_to_module = c(
             wilo_uuid(5),
             c.Properties.WRITE | c.Properties.NOTIFY,
-            protected,
+            encrypted if self.require_encryption else writable,
             CharacteristicValue(write=self._on_credits),
         )
         focus = c(wilo_uuid(0x11), c.Properties.WRITE, writable, CharacteristicValue(write=self._on_focus))
@@ -117,7 +119,8 @@ class Simulator:
             self.report,
             self.use_credits,
             max_frame=lambda: min(connection.att_mtu - 3, 244),
-            max_multi_read=self.max_multi_read,
+            faults=self.faults,
+            pause=self._pause,
         )
         # Notifications go through a queue to keep their order.
         self._sender = asyncio.create_task(self._send_loop(connection, self._outgoing))
@@ -166,6 +169,19 @@ class Simulator:
         self.session.on_credits(bytes(value))
         # Assumption: the module returns credits the same way. The app only records them.
         if bytes(value) == b"\x00":
+            self._notify(self.credits_from_module, bytes([CREDITS]))
+
+    def _pause(self) -> None:
+        self.log(f"no credits for {PAUSE_SECONDS:g} s")
+        self._notify(self.credits_from_module, b"\x00")
+        # A request that is already on its way is not the client's mistake.
+        loop, session = asyncio.get_running_loop(), self.session
+        loop.call_later(PAUSE_SECONDS / 2, setattr, session, "paused", True)
+        loop.call_later(PAUSE_SECONDS, self._resume, session)
+
+    def _resume(self, session: Session) -> None:
+        session.paused = False
+        if session is self.session:
             self._notify(self.credits_from_module, bytes([CREDITS]))
 
     def _on_focus(self, connection: Connection, value: bytes) -> None:

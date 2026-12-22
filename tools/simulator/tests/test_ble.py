@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+import unittest.mock
 
 from bumble.controller import Controller
 from bumble.core import AdvertisingData, ProtocolError
@@ -12,7 +13,7 @@ from bumble.link import LocalLink
 from bumble.transport.common import AsyncPipeSink
 
 from wilo_sim.ble import Simulator, wilo_uuid
-from wilo_sim.module import PinPolicy
+from wilo_sim.module import Faults, PinPolicy
 from wilo_sim.pump import Pump
 
 from test_module import READ_HEAD
@@ -89,6 +90,28 @@ class TestBle(unittest.IsolatedAsyncioTestCase):
         await self.connection.pair()
         await self.credits.write_value(b"\x18", with_response=True)
         self.assertEqual(await self.exchange("0103010001"), "0103030002b400")
+
+
+    async def test_encrypted_data(self):
+        await self.connect(encrypt_data=True)
+        await self.credits.write_value(b"\x18", with_response=True)
+        # Without response there is no error either: the write just has no effect.
+        await self.data.write_value(bytes.fromhex("0103010001"), with_response=False)
+        await asyncio.sleep(0.1)
+        self.assertTrue(self.received.empty())
+        await self.connection.pair()
+        self.assertEqual(await self.exchange("0103010001"), "0103030002b400")
+
+    async def test_pause(self):
+        with unittest.mock.patch("wilo_sim.ble.PAUSE_SECONDS", 0.2):
+            await self.connect(faults=Faults(pause_every=1))
+            values = asyncio.Queue()
+            await self.peer.subscribe(self.peer.get_characteristics_by_uuid(wilo_uuid(4))[0], values.put_nowait)
+            await self.credits.write_value(b"\x18", with_response=True)
+            await self.exchange("0503010001")
+            await self.exchange("0503030003d204")
+            await self.exchange(READ_HEAD.hex())
+            self.assertEqual([bytes(await asyncio.wait_for(values.get(), 5)) for _ in range(2)], [b"\x00", b"\x18"])
 
 
 class _Pipe:

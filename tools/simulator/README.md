@@ -44,6 +44,10 @@ Stop with Ctrl+C. The summary lists:
 | `--pin 1234` | Always the same PIN, like Dynamic PIN off. Without it, each connection gets a new PIN. |
 | `--encrypt` | Refuse credits until the client has paired over Bluetooth. |
 | `--max-multi-read 12` | Leave multi-reads with more than 12 IDs unanswered, like a module with a small buffer, to test how a client finds the limit. |
+| `--lose-every 20` | Lose every 20th answer. The client should carry on without asking for fewer values. |
+| `--no-session-replies` | Answer only the authentication part of the handshake. |
+| `--pause-every 50` | After every 50th answer, report no credits for 2 s. A request in that time is listed as a difference. |
+| `--encrypt-data` | Drop requests until the client has paired. |
 | `--no-credits` | Answer even without credits, to see if flow control is the problem. |
 | `--pump FILE` | Use your own data points. |
 | `--address` | Another Bluetooth address, if the phone remembers the old one. |
