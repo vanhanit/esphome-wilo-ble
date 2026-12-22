@@ -590,6 +590,7 @@ void test_handshake_timeout() {
   h.advance(1);
   CHECK(h.session.state() == SessionState::FAILED);
   CHECK(h.session.failure_reason() == "No answer to handshake");
+  CHECK(!h.session.heard());
   CHECK(h.session.failure_kind() == FailureKind::LINK);
 }
 

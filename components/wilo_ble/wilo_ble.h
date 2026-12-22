@@ -164,6 +164,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   };
 
   SetupStep setup_step_{SetupStep::NONE};
+  /// Subscribed and credited: the session has started on this connection.
+  bool setup_done_{false};
   uint32_t setup_deadline_{0};
   std::vector<Subscription> subscriptions_;
   size_t setup_index_{0};
@@ -177,6 +179,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   uint8_t failed_attempts_{0};
   bool stopped_{false};
   bool pairing_failed_{false};
+  /// The module stayed silent on an unencrypted link: pair on the next connection.
+  bool encrypt_next_{false};
   bool retry_scheduled_{false};
   uint32_t retry_at_{0};
   StoredPin stored_pin_;

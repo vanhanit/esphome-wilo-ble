@@ -100,6 +100,8 @@ class Session {
   FailureKind failure_kind() const { return this->failure_kind_; }
   /// The module refused the PIN, as opposed to not answering.
   bool pin_refused() const { return this->pin_refused_; }
+  /// The module has sent anything since on_connected().
+  bool heard() const { return this->heard_; }
   const std::string &failure_reason() const { return this->failure_reason_; }
   size_t queued() const { return this->queue_.size(); }
   /// Writes not yet confirmed, queued or running.
@@ -138,6 +140,7 @@ class Session {
   std::string failure_reason_;
   FailureKind failure_kind_{FailureKind::NONE};
   bool pin_refused_{false};
+  bool heard_{false};
   uint32_t deadline_{0};
 
   struct Request {
