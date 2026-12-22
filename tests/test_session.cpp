@@ -152,22 +152,70 @@ void test_unanswered_multi_read_halves_the_batch() {
     keys.push_back(pid);
   h.session.request_many(keys);
   h.advance(10);
-  const size_t sizes[] = {12, 6, 3, 2};
-  for (size_t expected : sizes) {
+  auto count = [&h]() { return static_cast<size_t>(h.sent.back()[TRANSPORT_HEADER_LEN + 20] & 0x1F); };
+  // Times out, then answers the single read that checks the link.
+  auto lose = [&h]() {
     h.advance(h.session.config().request_timeout_ms);
-    CHECK(h.session.batch_size() == expected);
+    const Bytes &probe = h.sent.back();
+    uint16_t seq = static_cast<uint16_t>((probe[TRANSPORT_HEADER_LEN + 2] << 8) | probe[TRANSPORT_HEADER_LEN + 3]);
+    CHECK_BYTES(probe, encode_read_request(seq, 0x0A00));
+    h.receive(Harness::response(seq, 0x0A00, hex("01")));
+  };
+  const size_t sizes[] = {23, 12, 6, 3, 2};
+  for (size_t size : sizes) {
+    // Asked twice before the size is given up on.
+    CHECK(h.session.batch_size() == size && count() == size);
+    lose();
+    CHECK(h.session.batch_size() == size && count() == size);
+    lose();
     CHECK(h.failures.empty() && h.session.state() == SessionState::READY);
-    // The retry starts with a batch of the new size.
-    Bytes last = h.sent.back();
-    CHECK(last[TRANSPORT_HEADER_LEN + 20] == (0x80 | expected));
   }
-  // Still no answer with two IDs: single reads, which count towards a dead link again.
-  h.advance(h.session.config().request_timeout_ms);
+  // Still no answer with two IDs, although single reads work: single reads only.
   CHECK(h.session.batch_size() == 0);
-  CHECK_BYTES(h.sent.back(), encode_read_request(6, 0x0A00));
   for (uint8_t k = 0; k < h.session.config().max_request_timeouts; k++)
     h.advance(h.session.config().request_timeout_ms);
   CHECK(h.session.state() == SessionState::FAILED);
+}
+
+void test_silence_does_not_shrink_the_batch() {
+  Harness h;
+  std::vector<Key> keys;
+  for (uint16_t pid = 0x0A00; pid < 0x0A00 + 23; pid++)
+    keys.push_back(pid);
+  // The link dies: the session ends, and the next connection starts with the same size.
+  for (int connection = 0; connection < 2; connection++) {
+    h.authenticate();
+    h.session.request_many(keys);
+    h.advance(1);
+    CHECK((h.sent.back()[TRANSPORT_HEADER_LEN + 20] & 0x1F) == 23);
+    for (uint8_t k = 0; k < h.session.config().max_request_timeouts; k++)
+      h.advance(h.session.config().request_timeout_ms);
+    CHECK(h.session.state() == SessionState::FAILED);
+    CHECK(h.session.batch_size() == 23 && h.session.batch_bad() == MAX_MULTI_READ + 1);
+    h.session.on_disconnected();
+  }
+  // One lost answer: the values still arrive, and the limit found stays 23.
+  h.authenticate();
+  h.values.clear();
+  h.session.request_many(keys);
+  h.advance(1);
+  h.advance(h.session.config().request_timeout_ms);
+  h.session.request_many(keys);  // the next poll adds nothing while the list waits
+  CHECK(h.session.queued() == 0);
+  auto seq = [&h]() {
+    return static_cast<uint16_t>((h.sent.back()[TRANSPORT_HEADER_LEN + 2] << 8) | h.sent.back()[TRANSPORT_HEADER_LEN + 3]);
+  };
+  h.session.write(0x0669, 1);  // a write may come in between
+  h.receive(Harness::response(seq(), 0x0A00, hex("01")));
+  CHECK_BYTES(h.sent.back(), encode_write_request(seq(), 0x0669, 1));
+  h.receive(Harness::answer(0x44, seq(), 0x0669));
+  h.receive(Harness::response(seq(), 0x0669, hex("01")));
+  Bytes cbor = hex("b7");
+  for (Key key : keys)
+    cbor = concat({cbor, Bytes{0x19, static_cast<uint8_t>(key_pid(key) >> 8), static_cast<uint8_t>(key_pid(key)), 0x02}});
+  h.receive(Harness::multi_answer(seq(), cbor));
+  CHECK(h.session.batch_size() == 23 && h.session.batch_learned());
+  CHECK(h.values.back().first == 0x0A16 && h.session.queued() == 0);
 }
 
 // Answers every multi-read with up to `limit` IDs and ignores longer ones, like a module with a
@@ -209,12 +257,12 @@ void test_batch_size_search_finds_the_limit() {
   std::vector<std::pair<uint8_t, uint8_t>> learned;
   h.session.on_batch_learned = [&](uint8_t good, uint8_t bad) { learned.emplace_back(good, bad); };
   auto sizes = run_against_limit(h, 19, 6);
-  // Down by halving the gap after failures, back up after successes: 23, 12, 17, 20, 18, 19.
+  // Down by halving the gap after two failures, back up after successes: 23, 12, 17, 20, 18, 19.
   CHECK(h.session.batch_learned());
   CHECK(h.session.batch_size() == 19);
   CHECK(h.session.batch_good() == 19 && h.session.batch_bad() == 20);
   CHECK(learned.size() == 1 && learned[0].first == 19 && learned[0].second == 20);
-  CHECK(sizes.size() >= 6 && sizes[0] == 23 && sizes[1] == 12);
+  CHECK(sizes.size() >= 6 && sizes[0] == 23 && sizes[1] == 23 && sizes[2] == 12);
   CHECK(h.failures.empty());
 }
 
@@ -231,7 +279,7 @@ void test_batch_limits_are_restored_and_relearned() {
   std::vector<std::pair<uint8_t, uint8_t>> learned;
   h.session.on_batch_learned = [&](uint8_t good, uint8_t bad) { learned.emplace_back(good, bad); };
   auto first = run_against_limit(h, 9, 1);
-  CHECK(first.size() >= 2 && first[0] == 10 && first[1] == 9);
+  CHECK(first.size() >= 3 && first[0] == 10 && first[1] == 10 && first[2] == 9);
   CHECK(h.session.batch_size() == 9 && h.session.batch_learned() && learned.empty());
   // A larger limit now: the recheck succeeds and the search continues upwards.
   Harness up;
@@ -653,6 +701,7 @@ int main() {
       {"multi_read_splits_long_lists", test_multi_read_splits_long_lists},
       {"refused_multi_read_falls_back_to_single_reads", test_refused_multi_read_falls_back_to_single_reads},
       {"unanswered_multi_read_halves_the_batch", test_unanswered_multi_read_halves_the_batch},
+      {"silence_does_not_shrink_the_batch", test_silence_does_not_shrink_the_batch},
       {"write_stays_ahead_of_retried_reads", test_write_stays_ahead_of_retried_reads},
       {"short_poll_is_filled_up_while_searching", test_short_poll_is_filled_up_while_searching},
       {"batch_size_search_finds_the_limit", test_batch_size_search_finds_the_limit},

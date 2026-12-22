@@ -74,6 +74,7 @@ class Session {
   /// size the pump answers, between batch_good() (the largest answered) and batch_bad() (the
   /// smallest refused or unanswered): it tries the middle until the two are adjacent. Kept across
   /// connections; the owner can store the limits and restore them with set_batch_limits().
+  /// Silence only counts against a size when it was unanswered twice and single reads still work.
   size_t batch_size() const { return this->batch_size_; }
   uint8_t batch_good() const { return this->batch_good_; }
   uint8_t batch_bad() const { return this->batch_bad_; }
@@ -143,8 +144,15 @@ class Session {
     bool read_back;
     /// Multi-read: the IDs; key is then PID_MULTI_READ.
     std::vector<uint16_t> pids{};
+    /// Multi-read: how often it went unanswered while the link was fine.
+    uint8_t lost{0};
+    /// A single read that finds out whether the link is fine after a multi-read went unanswered.
+    bool probe{false};
   };
   bool is_queued_read_(protocol::Key key) const;
+  void clear_requests_();
+  /// The probe was answered: ask the unanswered multi-read again, or give up on its size.
+  void resolve_suspect_();
   void queue_after_writes_(std::deque<Request> &&reads);
   void handle_multi_read_(const Request &done, const protocol::Response &response);
   /// A multi-read failed: try the IDs again in smaller batches, or one by one.
@@ -152,6 +160,8 @@ class Session {
   void multi_read_answered_(size_t count);
   void update_batch_size_();
   std::deque<Request> queue_;
+  /// An unanswered multi-read, kept until the probe tells whether the link is fine.
+  Request suspect_{0, false, 0, false};
   bool in_flight_{false};
   Request in_flight_request_{0, false, 0, false};
   protocol::Key in_flight_key_{0};
