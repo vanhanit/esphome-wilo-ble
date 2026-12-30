@@ -138,7 +138,7 @@ The pump blocks itself after too many wrong PINs. If it refuses the configured o
 | `type` | Parameter | Unit |
 | --- | --- | --- |
 | `head` | `0x08fd` | m |
-| `flow` | `0x08fe` | m³/h (least certain, compare with the pump display) |
+| `flow` | `0x08fe` | m³/h |
 | `speed` | `0x09d9` | rpm |
 | `temperature` | `0x03a2` | °C |
 | `power` | `0x09ee` | W |

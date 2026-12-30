@@ -44,7 +44,7 @@ sensor:
     type: head
     name: Head
   - platform: wilo_ble
-    type: flow   # compare with the pump display, see docs/PROTOCOL.md
+    type: flow
     name: Flow
   - platform: wilo_ble
     type: speed
