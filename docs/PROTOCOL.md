@@ -376,12 +376,27 @@ From the code that handles answers on the pump page (static analysis, Wilo-Assis
 | `02dc` | integer | Thermal disinfection detection, on when 1. Shown for constant temperature |
 | `0d53` | integer | Failure history. Over CoAP the app then loads the history as a file through ID `0000` (fileTransferLoad); that transfer is not decoded |
 | `0681`, `0add` | integer | Active influence: override source, double pump |
-| `0c8b` | array | Failure list; with entries the app reads `0c8c` |
+| `0c8b` | array | Failure list; with entries the app reads `0c8c`, see [Faults](#faults) |
 | `0a29` | array | Members of a multi-flow group; its length is used |
 | `df04`, `df05` | integer | Number of radiators and heated floor area in m² |
 | `df00`, `df01`, `df02`, `df03` | integer | Minimum and maximum of the number of radiators, and of the floor area. The floor heating page waits for `df02` and `df03` (observed); without them it shows "~". The app's own fallbacks are 10 or 15 radiators and 60, 110 or 150 m² |
 | `df06` | integer | Setpoint factor ("setpoint multiplier" on the radiator and floor heating pages): raw / 4096 × 100 %. The app's slider runs from 80 to 170 % (static analysis) |
 | `0701` | integer | Capability bits |
+
+### Faults
+
+From the app's code for the pump page (static analysis, Wilo-Assistant 4.16.48). A healthy Stratos PICO plus answers `0c8b` with an empty array (hardware). An active fault has not been seen, so the details below are *not verified*.
+
+- `0c8b` is an array with one number per active warning or error. An empty array clears all messages in the app.
+- For a Pico the numbers are the pump's own fault numbers (`stationId` in the app), not the codes on the display. For each new number the app reads `0c8c` with that number as [index](#requests-with-an-index).
+- The answer is an array, and the app uses its first item, a map. Key 2 is the code shown to the user, 10 for E010. For a Pico key 6 is a list whose first item is the fault number again, which the app parses from text. Other pumps have a time under key 5.
+- For a Pico the app shows fault numbers below 16 as errors and the others as warnings. For other pumps the code decides: below 500 is an error.
+
+The pump's manual lists the codes: E004, E005, E009, E010, E020, E021, E023, E025, E030 and E036 as errors, and E007, E011, E021 and E038 as warnings.
+
+### Data points a Stratos PICO plus does not have
+
+Software 01.02.22 answered 4.04 for these (hardware): display brightness `0c13`, display mode `065f`, feed and return temperature `03a3` and `03a4`, heat power `062f`, total heat quantity `062d`, basic function `066a` and location `0f03`.
 
 ## What the app shows for a Pico
 
