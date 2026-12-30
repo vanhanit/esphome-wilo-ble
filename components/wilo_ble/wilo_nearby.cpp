@@ -36,7 +36,9 @@ bool WiloNearbySensor::parse_device(const esp32_ble_tracker::ESPBTDevice &device
   const uint64_t address = device.address_uint64();
   auto it = std::find_if(this->modules_.begin(), this->modules_.end(),
                          [address](const Module &m) { return m.address == address; });
-  const std::string name(device.get_name().c_str(), device.get_name().size());
+  // The module pads its name with zero bytes.
+  std::string name(device.get_name().c_str(), device.get_name().size());
+  name.resize(std::min(name.find('\0'), name.size()));
   const auto company = esp32_ble_tracker::ESPBTUUID::from_uint16(protocol::COMPANY_ID);
   for (const auto &data : device.get_manufacturer_datas()) {
     if (it != this->modules_.end() || !(data.uuid == company))
