@@ -201,9 +201,15 @@ class WiloSetpointNumber : public number::Number, public Parented<WiloBle> {
   }
 
  protected:
-  /// Scale of the active mode; NAN until known, and in modes without one, such as constant speed.
+  /// Dynamic Adapt plus: the pump finds the pressure itself, and the app offers no setpoint. A real
+  /// pump still reports 0 there.
+  static constexpr int64_t MODE_DYNAMIC_ADAPT_PLUS = 40;
+
+  /// Scale of the active mode; NAN until known, and in modes without a setpoint, such as constant speed.
   /// The app falls back to 1 there, but a value written with that would be far off.
   double scale_() const {
+    if (this->mode_ == MODE_DYNAMIC_ADAPT_PLUS)
+      return NAN;
     if (!std::isnan(this->fixed_scale_))
       return this->fixed_scale_;
     if (this->mode_ < 0 || this->scale_map_.type != protocol::ValueType::MAP)
