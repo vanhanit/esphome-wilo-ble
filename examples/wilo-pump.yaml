@@ -25,10 +25,10 @@ external_components:
 
 esp32_ble_tracker:
   scan_parameters:
-    active: false
+    active: true   # also asks devices for their name, for the nearby modules below
 
 ble_client:
-  - mac_address: !secret wilo_mac   # shown in the Wilo-Assistant app or a BLE scan
+  - mac_address: !secret wilo_mac   # shown by the nearby modules sensor below
     id: wilo_client
 
 wilo_ble:
@@ -72,6 +72,9 @@ text_sensor:
   - platform: wilo_ble
     type: status
     name: Connection status
+  - platform: wilo_ble
+    type: nearby   # Wilo modules in range with their address, to fill in mac_address above
+    name: Nearby modules
   - platform: wilo_ble
     parameter: 0x0f02
     name: Pump name

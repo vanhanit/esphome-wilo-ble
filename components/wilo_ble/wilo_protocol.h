@@ -28,6 +28,19 @@ constexpr uint8_t CHANNEL_DATA = 0x1F;
 
 constexpr uint16_t MAX_PIN = 9999;
 
+/// Bluetooth company ID in the advertisements of Wilo modules.
+constexpr uint16_t COMPANY_ID = 0x018C;
+
+/// What a module says about itself while nobody is connected to it. Missing fields are 0.
+struct Advertisement {
+  uint32_t article{0};
+  /// 1 Pico, 2 Pico-Z.
+  uint32_t pump_type{0};
+};
+
+/// Parse the manufacturer data after the company ID. Stops at the first malformed field.
+Advertisement parse_advertisement(const std::vector<uint8_t> &data);
+
 struct Frame {
   uint8_t channel{0};
   std::vector<uint8_t> payload;

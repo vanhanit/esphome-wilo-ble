@@ -1,9 +1,16 @@
 import esphome.codegen as cg
-from esphome.components import text_sensor
+from esphome.components import esp32_ble_tracker, text_sensor
 import esphome.config_validation as cv
 from esphome.const import CONF_TYPE
 
-from . import CONF_WILO_BLE_ID, POLL_SCHEMA, WILO_BLE_CHILD_SCHEMA, apply_poll, parameter_id
+from . import (
+    CONF_WILO_BLE_ID,
+    POLL_SCHEMA,
+    WILO_BLE_CHILD_SCHEMA,
+    apply_poll,
+    parameter_id,
+    wilo_ble_ns,
+)
 
 DEPENDENCIES = ["wilo_ble"]
 
@@ -13,12 +20,26 @@ FORMAT_PLAIN = "plain"
 FORMAT_VERSION = "version"
 TYPE_STATUS = "status"
 TYPE_PARAMETER = "parameter"
+TYPE_NEARBY = "nearby"
+
+WiloNearbySensor = wilo_ble_ns.class_(
+    "WiloNearbySensor",
+    text_sensor.TextSensor,
+    cg.Component,
+    esp32_ble_tracker.ESPBTDeviceListener,
+)
 
 CONFIG_SCHEMA = cv.typed_schema(
     {
         TYPE_STATUS: text_sensor.text_sensor_schema(
             entity_category="diagnostic", icon="mdi:bluetooth-connect"
         ).extend(WILO_BLE_CHILD_SCHEMA),
+        # Wilo modules in range, to find the mac_address for ble_client.
+        TYPE_NEARBY: text_sensor.text_sensor_schema(
+            WiloNearbySensor, entity_category="diagnostic", icon="mdi:bluetooth-settings"
+        )
+        .extend(cv.COMPONENT_SCHEMA)
+        .extend(esp32_ble_tracker.ESP_BLE_DEVICE_SCHEMA),
         TYPE_PARAMETER: text_sensor.text_sensor_schema()
         .extend(WILO_BLE_CHILD_SCHEMA)
         .extend(POLL_SCHEMA)
@@ -38,6 +59,11 @@ CONFIG_SCHEMA = cv.typed_schema(
 
 
 async def to_code(config):
+    if config[CONF_TYPE] == TYPE_NEARBY:
+        var = await text_sensor.new_text_sensor(config)
+        await cg.register_component(var, config)
+        await esp32_ble_tracker.register_ble_device(var, config)
+        return
     hub = await cg.get_variable(config[CONF_WILO_BLE_ID])
     var = await text_sensor.new_text_sensor(config)
     if config[CONF_TYPE] == TYPE_STATUS:
