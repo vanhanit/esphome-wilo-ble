@@ -66,6 +66,8 @@ The app scans for all devices and lists those whose manufacturer data starts wit
 | `03` | 5 | u32, article number |
 | `07` | 5 | u32, pump type: `1` is Pico, `2` is Pico-Z |
 
+A real Stratos PICO plus module sends company ID `0x018C` and pump type `1`, and pads its name with zero bytes at the end. Source: hardware.
+
 The pump type decides which protocol the app uses. It uses the CoAP protocol described here for the Pico types.
 
 ## Connection and flow control
