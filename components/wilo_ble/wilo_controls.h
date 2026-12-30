@@ -64,8 +64,10 @@ class WiloNumber : public number::Number, public Parented<WiloBle> {
     this->scaling_ = scaling;
     this->parent_->add_listener(key, [this](const protocol::Value &value) {
       double scaled = protocol::scale_value(value, this->scaling_);
-      if (!std::isnan(scaled))
-        this->publish_state(static_cast<float>(scaled));
+      // A real pump reports 0xFFFF for a setting without a value, such as the multiplier in Dynamic Adapt plus.
+      if (value.u == 0xFFFF && scaled > this->traits.get_max_value())
+        scaled = NAN;
+      this->publish_state(static_cast<float>(scaled));
     });
     this->parent_->add_unavailable_listener([this]() { this->publish_state(NAN); });
   }
