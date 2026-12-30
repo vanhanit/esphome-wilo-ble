@@ -340,9 +340,9 @@ The pump page can also take plain floats for these values, but only over the oth
 
 **Corrections.** Earlier versions followed the forum and called `08fd` the motor speed and `03a2` the delivery head. The app shows that they are the delivery head and the medium temperature.
 
-**First readings from a real pump** (Stratos PICO plus, software 01.02.22, source: hardware): head 0.78 m, flow raw `0x8000012f` = 0.30 m³/h, 1467 rpm, 29.6 °C, 5.5 W, 235.9 V. They are plausible together but not yet compared with the pump display. The module answers multi-reads of 23 IDs.
+**First readings from a real pump** (Stratos PICO plus, software 01.02.22, source: hardware): head 0.78 m, flow raw `0x8000012f` = 0.30 m³/h, 1467 rpm, 29.6 °C, 5.5 W, 235.9 V. The app showed the same for this pump about 20 minutes earlier: 0.8 m, 0.3 m³/h, 1467 to 1468 rpm, 5.5 W, 44.7 kWh and 2523.4 h (raw `09dc` 9085609 s = 2523.8 h). The app does not show the temperature and voltage there, so those two are not compared. The module answers multi-reads of 23 IDs.
 
-**Volume flow is the least certain value.** The app computes (raw − `0x80000000`) / 1024 and labels it m³/h. For the capture that gives 1793 m³/h, which is impossible for this pump. The forum reports that only the low 16 bits matter and that they are about m³/h × 1000, which agrees with the app's divisor of 1024. The component therefore uses the low 16 bits as a signed number divided by 1024. *Assumption:* compare it with the pump's display.
+**Volume flow.** The app computes (raw − `0x80000000`) / 1024 and labels it m³/h. For the capture that gives 1793 m³/h, which is impossible for this pump. The forum reports that only the low 16 bits matter and that they are about m³/h × 1000, which agrees with the app's divisor of 1024. The component therefore uses the low 16 bits as a signed number divided by 1024. On a real pump both ways give the same value, which matches the app at 0.3 m³/h (hardware). Higher flows are not compared yet.
 
 ### Types the app expects
 
