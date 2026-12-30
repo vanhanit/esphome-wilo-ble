@@ -202,6 +202,8 @@ sensor:
 | `select` | `control_mode` | `0x0001` and `0x0bc6`, with the modes the app offers for the pump type: radiators, floor heating, Δp-c, Δp-v, Dynamic Adapt plus and constant speed. Set `pump_variant: pico_z` for a Stratos PICO-Z, which offers constant temperature, Δp-c and constant speed instead |
 | `select` | `speed_step` | Speed I, II or III: one of the speeds listed in `0x06e7`, written to `0x0079` with index 27 |
 | `button` | `reset_energy`, `air_venting`, `manual_restart` | `0x0a22` written as 0; `0x0605` and `0x05c9` written as 1, which starts air venting (10 minutes) or the manual restart |
+| `binary_sensor` | `fault` | `0x0c8b`: on while the pump reports a warning or an error |
+| `text_sensor` | `fault` | `0x0c8b` and `0x0c8c`: what is wrong, with the code the pump shows on its display, such as *E010 rotor blocked (error)*; *OK* if nothing is |
 | `binary_sensor` | `air_venting`, `manual_restart` | `0x060f` and `0x05d3`: on while the action runs |
 | `sensor` | `maintenance_remaining_time` | `0x060a`: seconds left of air venting or the manual restart |
 
