@@ -83,7 +83,8 @@ counter_speed = 60 # energy and running time count 60 times faster, so the app s
 0b3a = { name = "module ID (WCID)", value = 0x00C0FFEE }                         # same as advertised
 0b45 = { name = "hardware ID", cbor = "a3000101000203" }                          # app: a map of three numbers, shown in hex as "1-0.3"; values are guesses
 0b3f = { name = "type label, pump type", value = "Stratos PICO plus" }           # guess
-0c8b = { name = "failure list", cbor = "80" }                                    # guess: empty array
+0c8b = { name = "failure list", cbor = "80" }                                    # app: numbers of the active faults; "8103" makes fault 3 active
+"0c8c/3" = { name = "failure details, fault 3", cbor = "81a2020a06816133" }       # app: 2 = code on the display (E010), 6 = fault number; exact layout is a guess
 025a = { name = "night setback", value = 0 }                                     # guess
 0191 = { name = "dynamic valves", value = 0 }                                    # guess
 df04 = { name = "number of radiators", value = 10 }                              # guess
