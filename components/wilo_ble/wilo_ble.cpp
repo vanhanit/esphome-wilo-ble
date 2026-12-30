@@ -593,6 +593,14 @@ void WiloBle::add_listener(protocol::Key key, Listener listener, Poll poll) {
   this->add_key_(key, poll);
 }
 
+bool WiloBle::read_parameter(protocol::Key key) {
+  if (this->session_.state() != SessionState::READY ||
+      std::find(this->refused_keys_.begin(), this->refused_keys_.end(), key) != this->refused_keys_.end())
+    return false;
+  this->session_.request(key);
+  return true;
+}
+
 void WiloBle::add_key_(protocol::Key key, Poll poll) {
   for (auto &entry : this->keys_) {
     if (entry.key == key) {
@@ -616,11 +624,19 @@ void WiloBle::set_poll(protocol::Key key, Poll poll) {
 }
 
 void WiloBle::on_value_(protocol::Key key, const protocol::Value &value) {
-  ESP_LOGD(TAG, "%s = %s", key_name(key).c_str(),
-           value.type == protocol::ValueType::TEXT ? value.text.c_str() : std::to_string(value.as_double()).c_str());
+  if (value.type == protocol::ValueType::ARRAY) {
+    ESP_LOGD(TAG, "%s = list of %u", key_name(key).c_str(), static_cast<unsigned>(value.items.size()));
+  } else {
+    ESP_LOGD(TAG, "%s = %s", key_name(key).c_str(),
+             value.type == protocol::ValueType::TEXT ? value.text.c_str() : std::to_string(value.as_double()).c_str());
+  }
   for (auto &entry : this->listeners_) {
     if (entry.key == key)
       entry.listener(value);
+  }
+  for (auto &entry : this->index_listeners_) {
+    if (protocol::key_has_index(key) && protocol::key_pid(key) == entry.pid)
+      entry.listener(protocol::key_index(key), value);
   }
 #ifdef USE_SENSOR
   for (auto &entry : this->sensors_) {
