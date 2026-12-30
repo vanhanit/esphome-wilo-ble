@@ -444,7 +444,9 @@ The component sends writes byte for byte like this. It reads the value back afte
 | Speed step (constant speed) | `0079` with index 27 | one of the speeds in `06e7` | static analysis |
 | Any number, switch or button | given in the configuration, with an optional index | plain integer | — |
 
-The setpoint follows the app: its scale and limits are the entries for the active basic control mode (`0001`) in the maps `06f7`, `06f5` and `06f6`. In a mode without a scale, such as constant speed, the component shows no setpoint and writes none; the app uses 1 there. The same goes for Dynamic Adapt plus: there a real pump gives a setpoint that reads as 0, and the app shows "not possible in the pump's current mode" (hardware). The component also reads the status of air venting (`060f`) and of the manual restart (`05d3`) and the remaining time (`060a`).
+**Writes on a real pump:** night setback `025a` was switched on and off on a Stratos PICO plus (software 01.02.22), and the value read back matched each time (hardware, 2026-12-30). The other writes are only tested against the simulator.
+
+The setpoint follows the app: its scale and limits are the entries for the active basic control mode (`0001`) in the maps `06f7`, `06f5` and `06f6`. In a mode without a scale, such as constant speed, the component shows no setpoint and writes none; the app uses 1 there. The same goes for Dynamic Adapt plus: there a real pump still answers `0079` (raw 5461), which came out as 0 with the scale it gave for the mode, and the app shows "not possible in the pump's current mode" (hardware). The component also reads the status of air venting (`060f`) and of the manual restart (`05d3`) and the remaining time (`060a`).
 
 None of these writes has been tried on a real pump yet. Writes with an index follow the layout in [Requests with an index](#requests-with-an-index), which comes from static analysis only.
 
