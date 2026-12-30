@@ -9,6 +9,7 @@
 #ifdef USE_ESP32
 
 #include "wilo_ble.h"
+#include "wilo_faults.h"
 
 #ifdef USE_NUMBER
 #include "esphome/components/number/number.h"
@@ -441,6 +442,52 @@ class WiloBinarySensor : public binary_sensor::BinarySensor, public Parented<Wil
 
  protected:
   uint8_t on_value_{1};
+};
+
+/// On while the pump reports a warning or an error.
+class WiloFaultBinarySensor : public binary_sensor::BinarySensor, public Parented<WiloBle> {
+ public:
+  void configure() {
+    this->parent_->add_listener(PID_FAULT_LIST, [this](const protocol::Value &value) {
+      if (value.type == protocol::ValueType::ARRAY)
+        this->publish_state(!value.items.empty());
+    }, Poll::LIVE);
+    this->parent_->add_unavailable_listener([this]() { this->invalidate_state(); });
+  }
+};
+#endif
+
+#ifdef USE_TEXT_SENSOR
+/// The active warnings and errors with the codes the pump shows on its display.
+class WiloFaultTextSensor : public text_sensor::TextSensor, public Parented<WiloBle> {
+ public:
+  void configure() {
+    this->parent_->add_listener(PID_FAULT_LIST, [this](const protocol::Value &value) {
+      if (!this->faults_.update(value))
+        return;
+      bool reading = false;
+      for (uint16_t number : this->faults_.without_code())
+        reading |= this->parent_->read_parameter(protocol::make_key(PID_FAULT_DETAILS, number));
+      // With details on their way, the text is published when they are here.
+      if (!reading)
+        this->publish_();
+    }, Poll::LIVE);
+    this->parent_->add_index_listener(PID_FAULT_DETAILS, [this](uint16_t number, const protocol::Value &value) {
+      this->faults_.set_details(number, value);
+      this->publish_();
+    });
+    // Home Assistant reads this text as "no value", so an old fault does not stay visible.
+    this->parent_->add_unavailable_listener([this]() { this->publish_state("unknown"); });
+  }
+
+ protected:
+  void publish_() {
+    std::string text = this->faults_.describe();
+    if (!this->has_state() || this->state != text)
+      this->publish_state(text);
+  }
+
+  FaultList faults_;
 };
 #endif
 

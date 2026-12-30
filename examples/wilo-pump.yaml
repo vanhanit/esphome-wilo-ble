@@ -76,6 +76,9 @@ text_sensor:
     type: nearby   # Wilo modules in range with their address, to fill in mac_address above
     name: Nearby modules
   - platform: wilo_ble
+    type: fault   # what is wrong, with the code from the pump's display; "OK" if nothing is
+    name: Fault description
+  - platform: wilo_ble
     parameter: 0x0f02
     name: Pump name
     entity_category: diagnostic
@@ -139,6 +142,9 @@ binary_sensor:
   - platform: wilo_ble
     type: manual_restart
     name: Manual restart running
+  - platform: wilo_ble
+    type: fault   # on while the pump reports a warning or an error
+    name: Fault
 
 button:
   # Settings

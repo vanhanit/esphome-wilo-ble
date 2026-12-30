@@ -133,11 +133,12 @@ struct Value {
   std::string text;
   /// ARRAY: the items as numbers; items that are not numbers are NAN.
   std::vector<double> items;
-  /// MAP: entries with integer keys, values as numbers (NAN if not a number).
+  /// MAP: entries with integer keys, values as numbers (NAN if not a number). ARRAY: the entries
+  /// of the first item, if that is a map.
   std::vector<std::pair<int64_t, double>> entries;
 
   bool is_numeric() const;
-  /// MAP entry for `key`, or NAN.
+  /// Entry for `key`, or NAN.
   double lookup(int64_t key) const;
   /// Numeric value as double; NAN for non-numeric values.
   double as_double() const;

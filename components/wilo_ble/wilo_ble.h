@@ -90,6 +90,14 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   using Listener = std::function<void(const protocol::Value &value)>;
   /// Call `listener` with every value read from `key`, and poll `key` at least as often as `poll`.
   void add_listener(protocol::Key key, Listener listener, Poll poll = Poll::SETTING);
+  /// Call `listener` with every value read from `pid` with an index.
+  using IndexListener = std::function<void(uint16_t index, const protocol::Value &value)>;
+  void add_index_listener(uint16_t pid, IndexListener listener) {
+    this->index_listeners_.push_back({pid, std::move(listener)});
+  }
+  /// Read `key` once, outside the polling. Returns false unless connected, or if the pump refused
+  /// the parameter before on this connection.
+  bool read_parameter(protocol::Key key);
   /// Call `listener` when the connection is lost, so an entity does not go on showing old values.
   void add_unavailable_listener(std::function<void()> listener) {
     this->unavailable_listeners_.push_back(std::move(listener));
@@ -223,6 +231,11 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
     Listener listener;
   };
   std::vector<ListenerEntry> listeners_;
+  struct IndexListenerEntry {
+    uint16_t pid;
+    IndexListener listener;
+  };
+  std::vector<IndexListenerEntry> index_listeners_;
   std::vector<std::function<void()>> unavailable_listeners_;
 #ifdef USE_SENSOR
   struct SensorEntry {

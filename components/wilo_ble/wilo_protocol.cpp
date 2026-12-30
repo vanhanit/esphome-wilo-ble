@@ -427,6 +427,8 @@ size_t decode_item(const uint8_t *data, size_t len, Value &out, int depth) {
         double number = item.is_numeric() ? item.as_double() : std::numeric_limits<double>::quiet_NaN();
         if (major == 4) {
           result.items.push_back(number);
+          if (k == 0)
+            result.entries = std::move(item.entries);
         } else if (k % 2 == 0) {
           key_usable = item.type == ValueType::UNSIGNED || item.type == ValueType::NEGATIVE;
           map_key = item.type == ValueType::UNSIGNED ? static_cast<int64_t>(item.u) : item.i;
