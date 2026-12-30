@@ -7,6 +7,28 @@
 
 namespace esphome::wilo_ble::protocol {
 
+Advertisement parse_advertisement(const std::vector<uint8_t> &data) {
+  Advertisement out;
+  // Each field: length including the type byte, type, value (little-endian).
+  for (size_t pos = 0; pos + 1 < data.size();) {
+    const size_t len = data[pos];
+    if (len == 0 || pos + 1 + len > data.size())
+      break;
+    const uint8_t type = data[pos + 1];
+    if (len == 5) {
+      const uint8_t *v = &data[pos + 2];
+      const uint32_t value = v[0] | (static_cast<uint32_t>(v[1]) << 8) | (static_cast<uint32_t>(v[2]) << 16) |
+                             (static_cast<uint32_t>(v[3]) << 24);
+      if (type == 0x03)
+        out.article = value;
+      if (type == 0x07)
+        out.pump_type = value;
+    }
+    pos += 1 + len;
+  }
+  return out;
+}
+
 std::vector<uint8_t> encode_frame(uint8_t channel, const std::vector<uint8_t> &payload) {
   std::vector<uint8_t> out;
   out.reserve(TRANSPORT_HEADER_LEN + payload.size());

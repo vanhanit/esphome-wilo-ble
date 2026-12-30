@@ -44,6 +44,23 @@ text_sensor:
 A complete configuration with the sensors, the settings, a connection switch
 and a PIN entry box is in [examples/wilo-pump.yaml](examples/wilo-pump.yaml).
 
+### Finding the module's address
+
+`ble_client` needs the Bluetooth address of the module. To find it, keep the placeholder address and add this sensor:
+
+```yaml
+esp32_ble_tracker:
+  scan_parameters:
+    active: true         # also asks devices for their name
+
+text_sensor:
+  - platform: wilo_ble
+    type: nearby
+    name: Nearby modules
+```
+
+It shows the Wilo modules in range, the nearest first, for example `F0:5E:11:0C:0A:01 Stratos PICO 0067 (Pico, -58 dBm)`. Put the address in `mac_address` and install again. A module that is connected, to the board or to the app on a phone, probably does not show up, so close the app first. The sensor can stay in the configuration.
+
 ### Connecting and the PIN
 
 ```yaml

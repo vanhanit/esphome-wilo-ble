@@ -14,6 +14,18 @@ namespace {
 
 // ---------------------------------------------------------------- framing
 
+void test_advertisement() {
+  // Fields as the simulator sends them to the app: ID, status, article, pump type.
+  auto ad = parse_advertisement(hex("05 01 67 00 00 00 03 02 00 01 05 03 7b d6 40 00 05 07 02 00 00 00"));
+  CHECK(ad.article == 4249211 && ad.pump_type == 2);
+  // Truncated and malformed data must not be read past its end.
+  ad = parse_advertisement(hex("05 07 01 00"));
+  CHECK(ad.pump_type == 0);
+  ad = parse_advertisement(hex("00 05 07 01 00 00 00"));
+  CHECK(ad.pump_type == 0);
+  CHECK(parse_advertisement({}).article == 0);
+}
+
 void test_encode_frame() {
   CHECK_BYTES(encode_frame(0x1F, hex("aa bb")), hex("1f 03 02 00 aa bb"));
   CHECK_BYTES(encode_frame(0x01, {}), hex("01 03 00 00"));
@@ -454,6 +466,7 @@ void test_to_hex() {
 
 int main() {
   const TestCase tests[] = {
+      {"advertisement", test_advertisement},
       {"encode_frame", test_encode_frame},
       {"handshake_matches_forum", test_handshake_matches_forum},
       {"pin", test_pin},
