@@ -26,6 +26,8 @@ external_components:
 esp32_ble_tracker:
   scan_parameters:
     active: true   # also asks devices for their name, for the nearby modules below
+    # Without this the radio listens all the time until the pump is connected, which drains a battery.
+    window: 100ms
 
 ble_client:
   - mac_address: !secret wilo_mac   # shown by the nearby modules sensor below
@@ -36,6 +38,7 @@ wilo_ble:
   ble_client_id: wilo_client
   update_interval: 10s     # measurements; all values are read right after connecting
   settings_interval: 60s   # settings; both can be changed in Home Assistant, see the numbers below
+  pause_scan: true         # scan only while looking for the pump, to save power
   # Reconnect without a person at the pump. Needs "Dynamic PIN" turned off in the module, see README.md.
   # pin: !secret wilo_pin   # four digits in quotes, e.g. "0123"
 

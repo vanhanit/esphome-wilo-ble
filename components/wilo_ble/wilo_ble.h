@@ -63,6 +63,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   void set_pin(uint16_t pin) { this->stored_pin_.configure(pin); }
   void set_max_connection_attempts(uint8_t attempts) { this->max_connection_attempts_ = attempts; }
   void set_settings_interval(uint32_t ms) { this->settings_interval_ms_ = ms; }
+  /// Scan for Bluetooth devices only while looking for the module; scanning keeps the radio on.
+  void set_pause_scan(bool pause) { this->pause_scan_ = pause; }
   uint32_t get_settings_interval() const { return this->settings_interval_ms_; }
   /// Change how often live values are read, also while running.
   void set_live_interval(uint32_t ms) {
@@ -156,6 +158,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   void clear_handles_();
   void start_();
   void disable_(const std::string &status);
+  /// With pause_scan, stop the scan when there is nothing to look for and start it when there is.
+  void update_scan_();
   /// Send the configured PIN if the rules in StoredPin allow it.
   bool send_stored_pin_();
   void save_stored_pin_();
@@ -190,6 +194,8 @@ class WiloBle : public PollingComponent, public ble_client::BLEClientNode {
   /// The module stayed silent on an unencrypted link: pair on the next connection.
   bool encrypt_next_{false};
   bool retry_scheduled_{false};
+  bool pause_scan_{false};
+  bool scanning_{true};
   uint32_t retry_at_{0};
   StoredPin stored_pin_;
   bool stored_pin_sent_{false};

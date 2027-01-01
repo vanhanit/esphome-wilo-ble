@@ -105,6 +105,7 @@ void WiloBle::loop() {
   if (this->retry_scheduled_ && static_cast<int32_t>(millis() - this->retry_at_) >= 0)
     this->start_();
   this->session_.tick(millis());
+  this->update_scan_();
   // Changing the mode takes two writes; read once, after both.
   if (this->settings_due_ && !this->session_.write_pending(PID_BASIC_MODE) &&
       !this->session_.write_pending(PID_INSTALLATION))
@@ -171,12 +172,14 @@ void WiloBle::dump_config() {
                 "  Configured PIN: %s\n"
                 "  Parameters: %u live, %u settings, %u static\n"
                 "  Settings interval: %" PRIu32 " ms\n"
-                "  Parameters per request: %u",
+                "  Parameters per request: %u\n"
+                "  Pause scan: %s",
                 this->session_config_.handshake_timeout_ms,
                 this->session_config_.pin_timeout_ms, this->session_config_.request_timeout_ms,
                 this->max_connection_attempts_, YESNO(this->stored_pin_.is_configured()),
                 this->count_keys_(Poll::LIVE), this->count_keys_(Poll::SETTING), this->count_keys_(Poll::STATIC),
-                this->settings_interval_ms_, static_cast<unsigned>(this->session_.batch_size()));
+                this->settings_interval_ms_, static_cast<unsigned>(this->session_.batch_size()),
+                YESNO(this->pause_scan_));
   LOG_UPDATE_INTERVAL(this);
 }
 
@@ -732,6 +735,31 @@ void WiloBle::stop() {
 void WiloBle::disable_(const std::string &status) {
   this->parent()->set_enabled(false);
   this->publish_status_(status);
+}
+
+void WiloBle::update_scan_() {
+  if (!this->pause_scan_)
+    return;
+  const bool scan = this->parent()->enabled && !this->setup_done_;
+  if (scan == this->scanning_)
+    return;
+  auto *tracker = espbt::global_esp32_ble_tracker;
+  if (tracker == nullptr)
+    return;
+  if (scan) {
+    // The stack may hang when a scan starts while a connection is still closing.
+    if (this->parent()->state() != espbt::ClientState::IDLE)
+      return;
+    tracker->set_scan_continuous(true);
+    tracker->start_scan_if_idle();
+  } else {
+    // A scan that is still starting cannot be stopped yet.
+    if (tracker->get_scanner_state() == espbt::ScannerState::STARTING)
+      return;
+    tracker->stop_scan();
+  }
+  ESP_LOGD(TAG, "Bluetooth scan %s", scan ? "resumed" : "paused");
+  this->scanning_ = scan;
 }
 
 #ifdef USE_SENSOR

@@ -5,6 +5,7 @@ from esphome.automation import maybe_simple_id
 import esphome.codegen as cg
 from esphome.components import ble_client
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.const import CONF_ID, CONF_PIN
 
 CODEOWNERS = ["@vanhanit"]
@@ -18,6 +19,7 @@ CONF_PIN_TIMEOUT = "pin_timeout"
 CONF_REQUEST_TIMEOUT = "request_timeout"
 CONF_MAX_CONNECTION_ATTEMPTS = "max_connection_attempts"
 CONF_SETTINGS_INTERVAL = "settings_interval"
+CONF_PAUSE_SCAN = "pause_scan"
 CONF_POLL = "poll"
 
 wilo_ble_ns = cg.esphome_ns.namespace("wilo_ble")
@@ -58,11 +60,29 @@ CONFIG_SCHEMA = (
             cv.Optional(
                 CONF_SETTINGS_INTERVAL, default="60s"
             ): cv.positive_time_period_milliseconds,
+            cv.Optional(CONF_PAUSE_SCAN, default=False): cv.boolean,
         }
     )
     .extend(cv.polling_component_schema("10s"))
     .extend(ble_client.BLE_CLIENT_SCHEMA)
 )
+
+
+def _validate_pause_scan(config):
+    """The scan belongs to the whole board, so only pause it when nothing else needs it."""
+    if not config[CONF_PAUSE_SCAN]:
+        return config
+    full_config = fv.full_config.get()
+    if len(full_config.get("ble_client", [])) > 1 or "bluetooth_proxy" in full_config:
+        raise cv.Invalid(
+            "pause_scan stops the Bluetooth scan that the other Bluetooth devices on "
+            "this board need",
+            path=[CONF_PAUSE_SCAN],
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _validate_pause_scan
 
 WILO_BLE_CHILD_SCHEMA = cv.Schema(
     {
@@ -112,6 +132,7 @@ async def to_code(config):
         cg.add(var.set_pin(int(config[CONF_PIN], 10)))
     cg.add(var.set_max_connection_attempts(config[CONF_MAX_CONNECTION_ATTEMPTS]))
     cg.add(var.set_settings_interval(config[CONF_SETTINGS_INTERVAL]))
+    cg.add(var.set_pause_scan(config[CONF_PAUSE_SCAN]))
 
 
 @automation.register_action(

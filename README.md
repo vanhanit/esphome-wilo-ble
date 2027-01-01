@@ -89,6 +89,7 @@ If the module's PIN never changes (Dynamic PIN off, see below), add `remember: t
 | `handshake_timeout` | `5s` | Give up if the module does not answer the handshake. |
 | `pin_timeout` | `5min` | How long to wait for the PIN before stopping. |
 | `request_timeout` | `3s` | Time to wait for one answer. |
+| `pause_scan` | `false` | Scan for Bluetooth devices only while looking for the module. See [Power use](#power-use). |
 | `max_connection_attempts` | `3` | Consecutive failures before stopping until *Connection* is turned on again. With a saved PIN, it pauses 5 minutes and tries again instead. |
 
 ### Polling
@@ -130,6 +131,22 @@ Wilo's module has a setting that avoids this. According to [its manual](https://
 The board then connects to the pump with the configured `mac_address` by itself after a reboot or a lost connection. If the module also asks for Bluetooth pairing, that bond is stored on the board.
 
 The pump blocks itself after too many wrong PINs. If it refuses the configured or remembered PIN, the component stops sending it, also after a reboot, until you enter a PIN or turn *Connection* on again (or run `wilo_ble.connect`). Do not configure a `pin` or use `remember: true` while Dynamic PIN is on. A `pin` in the configuration takes precedence over a remembered one after a reboot.
+
+### Power use
+
+The board never sleeps: it keeps WiFi and the connection to the pump open, so use a USB charger. A power bank only lasts until it is empty, and another device on the same power bank goes down with it.
+
+Scanning for Bluetooth devices adds to that, because the radio listens instead of resting. ESPHome scans all the time by default. With recent versions (ESP-IDF 5.5.5 and later) the default scan window equals the interval, so the radio never rests while there is no connection, for example when the pump is out of reach or *Connection* is off. While connected it still listens 30 of every 320 ms. Two settings reduce this:
+
+```yaml
+esp32_ble_tracker:
+  scan_parameters:
+    window: 100ms      # of every 320 ms; shorter takes longer to find the pump
+wilo_ble:
+  pause_scan: true     # scan only while looking for the pump
+```
+
+With `pause_scan` there is no scan while the pump is connected, while *Connection* is off and during the pause between attempts. The *nearby modules* sensor finds nothing then. Leave it off if other Bluetooth sensors on the board need the scan; ESPHome refuses it together with a second `ble_client` or `bluetooth_proxy`.
 
 ### Sensors
 
